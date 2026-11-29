@@ -9,7 +9,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { AuthError } from '../core';
+import { AuthError } from '../core/index.js';
 
 const PROTO = 'nats';
 

@@ -9,7 +9,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError } from '../core/errors';
+import { ProtocolError } from '../core/errors.js';
 
 /** An ephemeral X25519 keypair: the private {@link CryptoKey} and the 32-byte public key. */
 export interface X25519KeyPair {

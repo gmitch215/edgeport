@@ -10,14 +10,19 @@
  *
  * Syslog over TCP is fire-and-forget: the server sends no replies, so this module never
  * reads from the socket. The transport is the shared core
- * ({@link import('../core').connect}); this module never touches `cloudflare:sockets`
+ * ({@link import('../core/index.js').connect}); this module never touches `cloudflare:sockets`
  * directly. {@link connect} returns a reusable {@link SyslogSession}; {@link send} is the
  * one-shot convenience that opens, logs one line, and closes.
  *
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { connect as coreConnect, ProtocolError, type CoreSocket, type FramedWriter } from '../core';
+import {
+	connect as coreConnect,
+	ProtocolError,
+	type CoreSocket,
+	type FramedWriter
+} from '../core/index.js';
 
 const PROTOCOL = 'syslog';
 const DEFAULT_PORT = 514;

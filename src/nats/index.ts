@@ -21,13 +21,13 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { randomHex } from '../util';
-import { jetstream, type JetStreamManager } from './jetstream';
-import { parseCreds, signNonce } from './nkey';
+} from '../core/index.js';
+import { randomHex } from '../util/index.js';
+import { jetstream, type JetStreamManager } from './jetstream.js';
+import { parseCreds, signNonce } from './nkey.js';
 
-export * from './jetstream';
-export * from './nkey';
+export * from './jetstream.js';
+export * from './nkey.js';
 
 const DEFAULT_NATS_PORT = 4222;
 const DEFAULT_REQUEST_TIMEOUT_MS = 2000;

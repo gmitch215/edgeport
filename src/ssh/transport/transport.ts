@@ -12,18 +12,18 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { Msg } from '../../constants';
-import { ConnectionError, ProtocolError } from '../../core/errors';
-import type { FramedReader, FramedWriter } from '../../core/framing';
-import type { CoreSocket } from '../../core/socket';
-import { cipherSizes, createPacketCipher } from '../../crypto/cipher';
-import { verifyHostSignature } from '../../crypto/keys';
-import { NoneCipher, type PacketCipher } from '../../crypto/packet';
-import { computeExchangeHash, deriveSessionKeys } from '../../kex/exchange-hash';
-import { createKex } from '../../kex/index';
-import { buildKexInit, negotiate, parseKexInit, type AlgorithmPrefs } from '../../kex/kexinit';
-import { SshReader, SshWriter } from '../../wire';
-import { readIdentification, sendIdentification } from './identification';
+import { Msg } from '../../constants.js';
+import { ConnectionError, ProtocolError } from '../../core/errors.js';
+import type { FramedReader, FramedWriter } from '../../core/framing.js';
+import type { CoreSocket } from '../../core/socket.js';
+import { cipherSizes, createPacketCipher } from '../../crypto/cipher.js';
+import { verifyHostSignature } from '../../crypto/keys.js';
+import { NoneCipher, type PacketCipher } from '../../crypto/packet.js';
+import { computeExchangeHash, deriveSessionKeys } from '../../kex/exchange-hash.js';
+import { createKex } from '../../kex/index.js';
+import { buildKexInit, negotiate, parseKexInit, type AlgorithmPrefs } from '../../kex/kexinit.js';
+import { SshReader, SshWriter } from '../../wire.js';
+import { readIdentification, sendIdentification } from './identification.js';
 
 /** Host-key verification hook for pinning (TOFU by default). */
 export interface HostKeyVerifier {

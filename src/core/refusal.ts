@@ -13,7 +13,7 @@ import {
 	CLOUDFLARE_IPS_V4,
 	CLOUDFLARE_IPS_V6,
 	CLOUDFLARE_RANGES_FETCHED
-} from './cloudflare-ranges';
+} from './cloudflare-ranges.js';
 
 /** Why {@link workersRefusal} refuses a destination. */
 export type WorkersRefusalReason =

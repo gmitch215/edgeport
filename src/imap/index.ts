@@ -17,7 +17,7 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 
 const DEFAULT_IMAP_PORT = 993;
 const PROTO = 'imap';

@@ -28,7 +28,7 @@ import {
 	type EdgeportError,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 import {
 	encodeCommand,
 	encodeCommands,
@@ -39,9 +39,9 @@ import {
 	type RedisNative,
 	type RedisReply,
 	type RespValue
-} from './resp';
+} from './resp.js';
 
-export * from './resp';
+export * from './resp.js';
 
 const DEFAULT_REDIS_PORT = 6379;
 const PROTO = 'redis';

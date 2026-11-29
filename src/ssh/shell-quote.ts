@@ -13,7 +13,7 @@
  * @since 1.0.2
  * @internal
  */
-import { ProtocolError } from '../core/errors';
+import { ProtocolError } from '../core/errors.js';
 
 /**
  * Wraps an argument in POSIX single quotes so the remote shell treats it as one literal

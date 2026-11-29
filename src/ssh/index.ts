@@ -27,19 +27,19 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { authenticate, type KeyboardPrompt } from '../auth/index';
-import { ProtocolError } from '../core/errors';
-import { connect as coreConnect } from '../core/socket';
-import { concatBytes } from '../crypto/primitives';
-import type { AlgorithmPrefs } from '../kex/kexinit';
-import { toBase64 } from '../util';
-import { SshConnection, type ChannelExit } from './connection';
-import { assertSafeDeletePath, shellQuote } from './shell-quote';
-import { SshTransport, type HostKeyVerifier } from './transport/transport';
+import { authenticate, type KeyboardPrompt } from '../auth/index.js';
+import { ProtocolError } from '../core/errors.js';
+import { connect as coreConnect } from '../core/socket.js';
+import { concatBytes } from '../crypto/primitives.js';
+import type { AlgorithmPrefs } from '../kex/kexinit.js';
+import { toBase64 } from '../util/index.js';
+import { SshConnection, type ChannelExit } from './connection.js';
+import { assertSafeDeletePath, shellQuote } from './shell-quote.js';
+import { SshTransport, type HostKeyVerifier } from './transport/transport.js';
 
-export type { KeyboardPrompt } from '../auth/index';
-export type { ChannelExit } from './connection';
-export type { HostKeyVerifier } from './transport/transport';
+export type { KeyboardPrompt } from '../auth/index.js';
+export type { ChannelExit } from './connection.js';
+export type { HostKeyVerifier } from './transport/transport.js';
 
 /** Per-connection algorithm preference overrides. */
 export type SshAlgorithmPrefs = AlgorithmPrefs;
@@ -809,4 +809,4 @@ export async function exists(opts: SshConnectOptions & { path: string }): Promis
 	}
 }
 
-export { sudo, sudoExec, type SudoOptions } from './sudo';
+export { sudo, sudoExec, type SudoOptions } from './sudo.js';

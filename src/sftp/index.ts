@@ -18,17 +18,17 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ConnectionError, ProtocolError } from '../core/errors';
-import { StreamFramedReader, type FramedReader } from '../core/framing';
+import { ConnectionError, ProtocolError } from '../core/errors.js';
+import { StreamFramedReader, type FramedReader } from '../core/framing.js';
 // shared SSH building blocks, consumed via their public barrels (edgeport/crypto, /wire)
-import { concatBytes } from '../crypto';
+import { concatBytes } from '../crypto/index.js';
 import {
 	connect as sshConnect,
 	type SshChannelHandle,
 	type SshConnectOptions,
 	type SshSession
-} from '../ssh/index';
-import { SshReader, SshWriter } from '../wire';
+} from '../ssh/index.js';
+import { SshReader, SshWriter } from '../wire.js';
 
 /** SFTP packet types. */
 export const Pkt = {

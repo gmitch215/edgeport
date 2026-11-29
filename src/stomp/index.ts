@@ -19,7 +19,7 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 
 const DEFAULT_STOMP_PORT = 61613;
 const DEFAULT_TIMEOUT_MS = 10000;

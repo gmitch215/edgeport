@@ -21,9 +21,9 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { randomId } from '../util';
-import { connect as wsConnect, type WsConnection } from '../ws';
+} from '../core/index.js';
+import { randomId } from '../util/index.js';
+import { connect as wsConnect, type WsConnection } from '../ws/index.js';
 import {
 	PacketType,
 	decodePacket,
@@ -39,9 +39,9 @@ import {
 	encodeSubscribe,
 	encodeUnsubscribe,
 	type DecodedPacket
-} from './packet';
+} from './packet.js';
 
-export * from './packet';
+export * from './packet.js';
 
 const DEFAULT_MQTT_PORT = 1883;
 const DEFAULT_KEEPALIVE_SECONDS = 60;

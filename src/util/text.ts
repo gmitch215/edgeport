@@ -11,7 +11,7 @@
  * @author Gregory Mitchell
  * @since 1.0.4
  */
-import { ProtocolError } from '../core';
+import { ProtocolError } from '../core/index.js';
 
 const PROTO = 'util';
 const encoder = new TextEncoder();

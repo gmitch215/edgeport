@@ -32,7 +32,7 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 import {
 	decodeMessage,
 	encodeMessage,
@@ -59,9 +59,9 @@ import {
 	type SshfpRecord,
 	type SvcbRecord,
 	type TlsaRecord
-} from './message';
+} from './message.js';
 
-export * from './message';
+export * from './message.js';
 
 const PROTO = 'dns';
 const DEFAULT_DNS_PORT = 53;

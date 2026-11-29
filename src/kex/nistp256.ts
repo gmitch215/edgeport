@@ -7,7 +7,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError } from '../core/errors';
+import { ProtocolError } from '../core/errors.js';
 
 /** An ephemeral P-256 keypair: the private key and the uncompressed public point. */
 export interface P256KeyPair {

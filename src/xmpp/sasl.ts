@@ -11,8 +11,8 @@
  * @author Gregory Mitchell
  * @since 1.0.4
  */
-import { ProtocolError } from '../core';
-import { fromBase64, randomHex, toBase64 } from '../util';
+import { ProtocolError } from '../core/index.js';
+import { fromBase64, randomHex, toBase64 } from '../util/index.js';
 
 const PROTO = 'xmpp';
 const encoder = new TextEncoder();

@@ -20,7 +20,7 @@
  * @author Gregory Mitchell
  * @since 1.0.4
  */
-import { ConnectionError, ProtocolError, type FramedReader } from '../core';
+import { ConnectionError, ProtocolError, type FramedReader } from '../core/index.js';
 
 const PROTO = 'xmpp';
 // the stream root open/close tag; it never nests and is reported as its own event

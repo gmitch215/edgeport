@@ -9,7 +9,7 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { toHex } from './encoding';
+import { toHex } from './encoding.js';
 
 /**
  * Returns a random lowercase hex string of `byteLength` random bytes.

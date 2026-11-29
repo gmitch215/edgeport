@@ -5,7 +5,7 @@
  * optional body whose length is the `Content-Length` header. This module is pure (no I/O):
  * it turns bytes into a {@link SipMessage} and back, and provides the small helpers the rest
  * of the stack needs - URI parse/format, header parameter parsing, and RFC 3261 identifier
- * generation (branch, tag, Call-ID) built on the shared {@link import('../util').randomHex}.
+ * generation (branch, tag, Call-ID) built on the shared {@link import('../util/index.js').randomHex}.
  *
  * Header handling is a case-insensitive multimap that expands the RFC 3261 §20 compact forms
  * (`v`->Via, `f`->From, ...) on the way in and emits canonical names on the way out. Framing
@@ -15,8 +15,8 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { ProtocolError } from '../core';
-import { randomHex } from '../util';
+import { ProtocolError } from '../core/index.js';
+import { randomHex } from '../util/index.js';
 
 const PROTO = 'sip';
 const encoder = new TextEncoder();

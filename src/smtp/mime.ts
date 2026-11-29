@@ -11,9 +11,9 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError } from '../core/errors';
-import { parseEmailAddress } from '../util';
-import type { Mail } from './index';
+import { ProtocolError } from '../core/errors.js';
+import { parseEmailAddress } from '../util/index.js';
+import type { Mail } from './index.js';
 
 const encoder = new TextEncoder();
 

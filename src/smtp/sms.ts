@@ -11,8 +11,8 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { ProtocolError } from '../core';
-import { send, type SendResult, type SmtpConnectOptions } from './index';
+import { ProtocolError } from '../core/index.js';
+import { send, type SendResult, type SmtpConnectOptions } from './index.js';
 
 const PROTOCOL = 'smtp';
 

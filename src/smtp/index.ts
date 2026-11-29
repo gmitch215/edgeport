@@ -7,7 +7,7 @@
  * `DATA` envelope with dot-stuffing. Messages are assembled by the MIME builder in
  * `./mime`, so the API stays close to a nodemailer-style `send`.
  *
- * The transport is the shared core ({@link import('../core').connect}); this module never
+ * The transport is the shared core ({@link import('../core/index.js').connect}); this module never
  * touches `cloudflare:sockets` directly. {@link connect} returns a reusable
  * {@link SmtpSession}; {@link send} is the one-shot convenience that opens, sends, and
  * quits.
@@ -22,11 +22,11 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { parseEmailAddress } from '../util';
-import { buildMime } from './mime';
+} from '../core/index.js';
+import { parseEmailAddress } from '../util/index.js';
+import { buildMime } from './mime.js';
 
-export * from './sms';
+export * from './sms.js';
 
 const PROTOCOL = 'smtp';
 const DEFAULT_SUBMISSION_PORT = 587;

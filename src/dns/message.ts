@@ -18,8 +18,8 @@
  * @author Gregory Mitchell
  * @since 1.0.4
  */
-import { ProtocolError } from '../core';
-import { fromBase64, fromHex, toBase64, toHex } from '../util';
+import { ProtocolError } from '../core/index.js';
+import { fromBase64, fromHex, toBase64, toHex } from '../util/index.js';
 
 const PROTO = 'dns';
 const encoder = new TextEncoder();

@@ -9,9 +9,9 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-export * from './address';
-export * from './encoding';
-export * from './random';
-export * from './retry';
-export * from './text';
-export * from './timeout';
+export * from './address.js';
+export * from './encoding.js';
+export * from './random.js';
+export * from './retry.js';
+export * from './text.js';
+export * from './timeout.js';

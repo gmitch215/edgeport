@@ -8,8 +8,8 @@
  *
  * @internal
  */
-import { AuthError } from '../core/errors';
-import { Der } from './asn1';
+import { AuthError } from '../core/errors.js';
+import { Der } from './asn1.js';
 
 const OID_PBES2 = '1.2.840.113549.1.5.13';
 const OID_PBKDF2 = '1.2.840.113549.1.5.12';

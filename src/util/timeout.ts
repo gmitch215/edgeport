@@ -12,7 +12,7 @@
  * @author Gregory Mitchell
  * @since 1.0.4
  */
-import { TimeoutError } from '../core/errors';
+import { TimeoutError } from '../core/errors.js';
 
 /**
  * Rejects with {@link TimeoutError} if `promise` does not settle within `ms` milliseconds.

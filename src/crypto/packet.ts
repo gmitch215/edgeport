@@ -10,9 +10,9 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError } from '../core/errors';
-import type { FramedReader } from '../core/framing';
-import { randomBytes } from './primitives';
+import { ProtocolError } from '../core/errors.js';
+import type { FramedReader } from '../core/framing.js';
+import { randomBytes } from './primitives.js';
 
 /** Largest packet length we will accept, to bound allocations (RFC 4253 suggests 35000). */
 export const MAX_PACKET_LENGTH = 1024 * 1024;

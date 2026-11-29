@@ -3,15 +3,15 @@
  *
  * SIP over a stream transport delimits a message by the blank line after its headers, then
  * reads exactly `Content-Length` body octets (RFC 3261 §7.5). This module frames that off the
- * buffered {@link import('../core').FramedReader}: it reads the header block up to `CRLFCRLF`,
+ * buffered {@link import('../core/index.js').FramedReader}: it reads the header block up to `CRLFCRLF`,
  * parses it, then pulls the body. It also tolerates the RFC 5626 keep-alive whitespace
  * (a lone `CRLF` "pong" or a `CRLFCRLF` "ping") that can appear between messages.
  *
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { ConnectionError, type FramedReader, type FramedWriter } from '../core';
-import { parseMessage, serializeMessage, type SipMessage } from './message';
+import { ConnectionError, type FramedReader, type FramedWriter } from '../core/index.js';
+import { parseMessage, serializeMessage, type SipMessage } from './message.js';
 
 // end-of-headers delimiter
 const CRLFCRLF = new Uint8Array([0x0d, 0x0a, 0x0d, 0x0a]);

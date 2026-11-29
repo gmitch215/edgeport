@@ -10,10 +10,10 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { EXTENDED_DATA_STDERR, Msg } from '../constants';
-import { ConnectionError, ProtocolError } from '../core/errors';
-import { SshReader, SshWriter } from '../wire';
-import type { SshTransport } from './transport/transport';
+import { EXTENDED_DATA_STDERR, Msg } from '../constants.js';
+import { ConnectionError, ProtocolError } from '../core/errors.js';
+import { SshReader, SshWriter } from '../wire.js';
+import type { SshTransport } from './transport/transport.js';
 
 const textEncoder = new TextEncoder();
 

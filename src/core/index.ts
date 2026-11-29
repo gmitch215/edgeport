@@ -24,8 +24,8 @@
  * const line = await sock.reader.readLine();
  * ```
  */
-export * from './errors';
-export * from './framing';
-export * from './raw';
-export * from './refusal';
-export * from './socket';
+export * from './errors.js';
+export * from './framing.js';
+export * from './raw.js';
+export * from './refusal.js';
+export * from './socket.js';

@@ -14,9 +14,9 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError, TimeoutError } from '../core/errors';
-import { randomHex } from '../util';
-import type { NatsConnection } from './index';
+import { ProtocolError, TimeoutError } from '../core/errors.js';
+import { randomHex } from '../util/index.js';
+import type { NatsConnection } from './index.js';
 
 const PROTO = 'nats';
 const encoder = new TextEncoder();

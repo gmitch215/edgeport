@@ -10,6 +10,6 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-export * from './cipher';
-export * from './keys';
-export * from './primitives';
+export * from './cipher.js';
+export * from './keys.js';
+export * from './primitives.js';

@@ -30,9 +30,9 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { randomHex } from '../util';
-import { computeDigestResponse, parseChallenge, type DigestChallenge } from './digest';
+} from '../core/index.js';
+import { randomHex } from '../util/index.js';
+import { computeDigestResponse, parseChallenge, type DigestChallenge } from './digest.js';
 import {
 	SipHeaders,
 	getParam,
@@ -41,16 +41,16 @@ import {
 	newTag,
 	type SipRequest,
 	type SipResponse
-} from './message';
-import { connectMsrp, type MsrpSession } from './msrp';
-import { buildMsrpOffer, parseSdp } from './sdp';
-import { readMessage, writeMessage } from './transport';
+} from './message.js';
+import { connectMsrp, type MsrpSession } from './msrp.js';
+import { buildMsrpOffer, parseSdp } from './sdp.js';
+import { readMessage, writeMessage } from './transport.js';
 
-export * from './digest';
-export * from './message';
-export * from './msrp';
-export * from './sdp';
-export { readMessage, writeMessage, writePing, writePong } from './transport';
+export * from './digest.js';
+export * from './message.js';
+export * from './msrp.js';
+export * from './sdp.js';
+export { readMessage, writeMessage, writePing, writePong } from './transport.js';
 
 const PROTO = 'sip';
 const DEFAULT_PORT = 5060;
@@ -157,7 +157,7 @@ export interface SipChat extends AsyncDisposable {
 	/** Sends a text (or byte) message over MSRP. */
 	send(body: Uint8Array | string, opts?: { contentType?: string }): Promise<void>;
 	/** Async iterable of inbound MSRP messages. */
-	messages(): AsyncIterable<import('./msrp').MsrpMessage>;
+	messages(): AsyncIterable<import('./msrp.js').MsrpMessage>;
 	/** Ends the call (BYE) and closes the MSRP session. */
 	bye(): Promise<void>;
 }

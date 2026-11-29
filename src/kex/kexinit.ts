@@ -7,10 +7,10 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { Msg } from '../constants';
-import { ProtocolError } from '../core/errors';
-import { randomBytes } from '../crypto/primitives';
-import { SshReader, SshWriter } from '../wire';
+import { Msg } from '../constants.js';
+import { ProtocolError } from '../core/errors.js';
+import { randomBytes } from '../crypto/primitives.js';
+import { SshReader, SshWriter } from '../wire.js';
 
 /** Our supported algorithms, in client preference order. */
 export const CLIENT_ALGORITHMS = {

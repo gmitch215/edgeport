@@ -8,10 +8,10 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { AuthError, ProtocolError } from '../core/errors';
-import { SshReader, SshWriter } from '../wire';
-import { parseOpenSshKey } from './openssh-key';
-import { decryptPkcs8 } from './pkcs8';
+import { AuthError, ProtocolError } from '../core/errors.js';
+import { SshReader, SshWriter } from '../wire.js';
+import { parseOpenSshKey } from './openssh-key.js';
+import { decryptPkcs8 } from './pkcs8.js';
 
 function stripLeadingZeros(b: Uint8Array): Uint8Array {
 	let i = 0;

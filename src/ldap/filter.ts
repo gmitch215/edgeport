@@ -15,7 +15,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { BerWriter, contextTag } from './ber';
+import { BerWriter, contextTag } from './ber.js';
 
 const encoder = new TextEncoder();
 const writer = new BerWriter();

@@ -22,9 +22,9 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { BerReader, BerWriter, applicationTag, contextTag } from './ber';
-import { encodeFilter, parseFilter, type Filter } from './filter';
+} from '../core/index.js';
+import { BerReader, BerWriter, applicationTag, contextTag } from './ber.js';
+import { encodeFilter, parseFilter, type Filter } from './filter.js';
 
 const DEFAULT_LDAP_PORT = 389;
 const PROTO = 'ldap';
@@ -52,7 +52,7 @@ const RESULT_SIZE_LIMIT_EXCEEDED = 4;
 const RESULT_INVALID_CREDENTIALS = 49;
 
 /** Re-export of the structured {@link Filter} union for callers building filters directly. */
-export { encodeFilter, parseFilter } from './filter';
+export { encodeFilter, parseFilter } from './filter.js';
 export type {
 	AndOrFilter,
 	AttributeValueFilter,
@@ -60,7 +60,7 @@ export type {
 	NotFilter,
 	PresentFilter,
 	SubstringsFilter
-} from './filter';
+} from './filter.js';
 
 // injection-safe filter builders + escaping helpers
 export {
@@ -77,7 +77,7 @@ export {
 	or,
 	present,
 	substring
-} from './builders';
+} from './builders.js';
 
 /** Search scope: a single entry, its immediate children, or the whole subtree. */
 export type SearchScope = 'base' | 'one' | 'sub';

@@ -11,7 +11,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError } from './core/errors';
+import { ProtocolError } from './core/errors.js';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();

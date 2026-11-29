@@ -11,8 +11,8 @@
  * @internal
  */
 import bcrypt from 'bcrypt-pbkdf';
-import { AuthError } from '../core/errors';
-import { SshReader } from '../wire';
+import { AuthError } from '../core/errors.js';
+import { SshReader } from '../wire.js';
 
 const MAGIC = 'openssh-key-v1\0';
 

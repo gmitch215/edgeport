@@ -8,10 +8,10 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { Msg } from '../constants';
-import { AuthError, ProtocolError } from '../core/errors';
-import { loadUserKey } from '../crypto/keys';
-import { SshReader, SshWriter } from '../wire';
+import { Msg } from '../constants.js';
+import { AuthError, ProtocolError } from '../core/errors.js';
+import { loadUserKey } from '../crypto/keys.js';
+import { SshReader, SshWriter } from '../wire.js';
 
 const SERVICE = 'ssh-connection';
 

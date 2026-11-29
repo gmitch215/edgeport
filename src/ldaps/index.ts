@@ -17,7 +17,7 @@ import {
 	type LdapEntry,
 	type LdapSession,
 	type SearchOptions
-} from '../ldap';
+} from '../ldap/index.js';
 
 export {
 	encodeFilter,
@@ -28,7 +28,7 @@ export {
 	type LdapSession,
 	type SearchOptions,
 	type SearchScope
-} from '../ldap';
+} from '../ldap/index.js';
 
 const DEFAULT_LDAPS_PORT = 636;
 

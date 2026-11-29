@@ -26,8 +26,8 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { toBase64 } from '../util';
+} from '../core/index.js';
+import { toBase64 } from '../util/index.js';
 import {
 	ERR_ERRONEUSNICKNAME,
 	ERR_NICKCOLLISION,
@@ -57,9 +57,9 @@ import {
 	RPL_WHOISUSER,
 	type IrcMessage,
 	type IrcPrefix
-} from './message';
+} from './message.js';
 
-export * from './message';
+export * from './message.js';
 
 const PROTO = 'irc';
 const DEFAULT_PORT = 6667;

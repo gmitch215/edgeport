@@ -23,7 +23,7 @@ import type {
 	NotFilter,
 	PresentFilter,
 	SubstringsFilter
-} from './filter';
+} from './filter.js';
 
 /**
  * Escapes a value for safe interpolation into an RFC 4515 filter *string*.

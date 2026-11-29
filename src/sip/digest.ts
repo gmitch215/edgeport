@@ -11,8 +11,8 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { ProtocolError } from '../core';
-import { randomHex, toHex } from '../util';
+import { ProtocolError } from '../core/index.js';
+import { randomHex, toHex } from '../util/index.js';
 
 const PROTO = 'sip';
 const encoder = new TextEncoder();

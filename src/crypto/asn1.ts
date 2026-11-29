@@ -4,7 +4,7 @@
  *
  * @internal
  */
-import { AuthError } from '../core/errors';
+import { AuthError } from '../core/errors.js';
 
 const TAG = { INTEGER: 0x02, OCTET_STRING: 0x04, OID: 0x06, SEQUENCE: 0x30 };
 

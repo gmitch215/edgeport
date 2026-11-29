@@ -11,13 +11,13 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ConnectionError, TimeoutError } from './errors';
+import { ConnectionError, TimeoutError } from './errors.js';
 import {
 	StreamFramedReader,
 	StreamFramedWriter,
 	type FramedReader,
 	type FramedWriter
-} from './framing';
+} from './framing.js';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 

@@ -14,4 +14,4 @@ export {
 	ProtocolError,
 	TimeoutError,
 	type EdgeportErrorOptions
-} from './core/errors';
+} from './core/errors.js';

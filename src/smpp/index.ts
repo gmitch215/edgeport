@@ -11,7 +11,7 @@
  * `deliver_sm_resp`, replies to the SMSC's `enquire_link`, and keeps the link alive with its
  * own periodic `enquire_link`.
  *
- * The transport is the shared core ({@link import('../core').connect}); this module never
+ * The transport is the shared core ({@link import('../core/index.js').connect}); this module never
  * touches `cloudflare:sockets` directly. {@link connect} returns a reusable
  * {@link SmppSession}; {@link sendMessage} is the one-shot convenience that binds, submits one
  * message, and unbinds.
@@ -28,7 +28,7 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 import {
 	Command,
 	CommandStatus,
@@ -52,9 +52,9 @@ import {
 	type DeliveryReceipt,
 	type SmPdu,
 	type Tlv
-} from './pdu';
+} from './pdu.js';
 
-export * from './pdu';
+export * from './pdu.js';
 
 const PROTO = 'smpp';
 const DEFAULT_SMPP_PORT = 2775;

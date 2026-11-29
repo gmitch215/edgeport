@@ -11,9 +11,9 @@
  * @author Gregory Mitchell
  * @since 1.1.0
  */
-import { withTimeout } from '../util/timeout';
-import { ConnectionError } from './errors';
-import { _openRuntimeSocket, type SocketsLoader } from './socket';
+import { withTimeout } from '../util/timeout.js';
+import { ConnectionError } from './errors.js';
+import { _openRuntimeSocket, type SocketsLoader } from './socket.js';
 
 const encoder = new TextEncoder();
 const noop = () => {};

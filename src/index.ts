@@ -16,24 +16,24 @@
  * @license MIT
  * @since 1.0.0
  */
-export * as dns from './dns';
-export * from './errors';
-export * as ftp from './ftp';
-export * as imap from './imap';
-export * as irc from './irc';
-export * as ldap from './ldap';
-export * as ldaps from './ldaps';
-export * as mqtt from './mqtt';
-export * as nats from './nats';
-export * as pop3 from './pop3';
-export * as redis from './redis';
-export * as sftp from './sftp';
-export * as sip from './sip';
-export * as smpp from './smpp';
-export * as smtp from './smtp';
-export * as ssh from './ssh';
-export * as stomp from './stomp';
-export * as syslog from './syslog';
-export * as util from './util';
-export * as ws from './ws';
-export * as xmpp from './xmpp';
+export * as dns from './dns/index.js';
+export * from './errors.js';
+export * as ftp from './ftp/index.js';
+export * as imap from './imap/index.js';
+export * as irc from './irc/index.js';
+export * as ldap from './ldap/index.js';
+export * as ldaps from './ldaps/index.js';
+export * as mqtt from './mqtt/index.js';
+export * as nats from './nats/index.js';
+export * as pop3 from './pop3/index.js';
+export * as redis from './redis/index.js';
+export * as sftp from './sftp/index.js';
+export * as sip from './sip/index.js';
+export * as smpp from './smpp/index.js';
+export * as smtp from './smtp/index.js';
+export * as ssh from './ssh/index.js';
+export * as stomp from './stomp/index.js';
+export * as syslog from './syslog/index.js';
+export * as util from './util/index.js';
+export * as ws from './ws/index.js';
+export * as xmpp from './xmpp/index.js';

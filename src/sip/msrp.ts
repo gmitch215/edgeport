@@ -18,8 +18,8 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
-import { randomHex } from '../util';
+} from '../core/index.js';
+import { randomHex } from '../util/index.js';
 
 const PROTO = 'msrp';
 const encoder = new TextEncoder();

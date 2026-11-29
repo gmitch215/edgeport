@@ -18,8 +18,8 @@
  */
 import { poly1305 } from '@noble/ciphers/_poly1305.js';
 import { chacha20orig } from '@noble/ciphers/chacha.js';
-import { ProtocolError } from '../core/errors';
-import type { FramedReader } from '../core/framing';
+import { ProtocolError } from '../core/errors.js';
+import type { FramedReader } from '../core/framing.js';
 import {
 	buildPaddedBody,
 	MAX_PACKET_LENGTH,
@@ -27,8 +27,8 @@ import {
 	uint32BE,
 	unwrapBody,
 	type PacketCipher
-} from './packet';
-import { concatBytes, hmac, timingSafeEqual, type HashName } from './primitives';
+} from './packet.js';
+import { concatBytes, hmac, timingSafeEqual, type HashName } from './primitives.js';
 
 /** Key/IV/MAC byte lengths a negotiated algorithm pair needs from the key schedule. */
 export interface CipherSizes {

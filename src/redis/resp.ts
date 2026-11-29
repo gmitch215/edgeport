@@ -18,7 +18,7 @@
  * @author Gregory Mitchell
  * @since 1.0.6
  */
-import { ProtocolError, type FramedReader } from '../core';
+import { ProtocolError, type FramedReader } from '../core/index.js';
 
 const PROTO = 'redis';
 const encoder = new TextEncoder();

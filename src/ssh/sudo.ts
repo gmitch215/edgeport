@@ -9,7 +9,7 @@
  * @author Gregory Mitchell
  * @since 1.0.2
  */
-import { ProtocolError } from '../core/errors';
+import { ProtocolError } from '../core/errors.js';
 import {
 	_makeExecResult,
 	collect,
@@ -17,7 +17,7 @@ import {
 	type ExecResult,
 	type SshConnectOptions,
 	type SshSession
-} from './index';
+} from './index.js';
 
 /** Options for {@link sudo}. */
 export interface SudoOptions {

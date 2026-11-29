@@ -10,7 +10,7 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { ConnectionError, TimeoutError } from '../core';
+import { ConnectionError, TimeoutError } from '../core/index.js';
 
 /** Options for {@link retry}. */
 export interface RetryOptions {

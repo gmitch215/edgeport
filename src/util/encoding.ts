@@ -9,7 +9,7 @@
  * @author Gregory Mitchell
  * @since 1.0.3
  */
-import { ProtocolError } from '../core';
+import { ProtocolError } from '../core/index.js';
 
 const PROTO = 'util';
 

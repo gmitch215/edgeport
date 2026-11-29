@@ -17,7 +17,7 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 
 const DEFAULT_POP3_PORT = 995;
 const PROTO = 'pop3';

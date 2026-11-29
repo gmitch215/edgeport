@@ -24,7 +24,7 @@ import {
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
-} from '../core';
+} from '../core/index.js';
 
 const DEFAULT_FTP_PORT = 21;
 const DEFAULT_USERNAME = 'anonymous';

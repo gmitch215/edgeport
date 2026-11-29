@@ -9,7 +9,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ConnectionError, ProtocolError } from '../core';
+import { ConnectionError, ProtocolError } from '../core/index.js';
 
 // shared decoder for binary frames exposed as text()/json()
 const binaryDecoder = new TextDecoder();

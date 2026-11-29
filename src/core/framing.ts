@@ -10,8 +10,8 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { withTimeout } from '../util/timeout';
-import { ConnectionError } from './errors';
+import { withTimeout } from '../util/timeout.js';
+import { ConnectionError } from './errors.js';
 
 const CR = 0x0d;
 const LF = 0x0a;

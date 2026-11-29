@@ -10,9 +10,9 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import type { DirectionKeys } from '../crypto/cipher';
-import { concatBytes, digest, type HashName } from '../crypto/primitives';
-import { SshWriter } from '../wire';
+import type { DirectionKeys } from '../crypto/cipher.js';
+import { concatBytes, digest, type HashName } from '../crypto/primitives.js';
+import { SshWriter } from '../wire.js';
 
 /** The ordered inputs to the ECDH exchange hash. */
 export interface ExchangeHashInputs {

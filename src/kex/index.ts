@@ -6,13 +6,13 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { ProtocolError } from '../core/errors';
-import type { HashName } from '../crypto/primitives';
-import * as curve25519 from './curve25519';
-import * as nistp256 from './nistp256';
+import { ProtocolError } from '../core/errors.js';
+import type { HashName } from '../crypto/primitives.js';
+import * as curve25519 from './curve25519.js';
+import * as nistp256 from './nistp256.js';
 
-export * from './exchange-hash';
-export * from './kexinit';
+export * from './exchange-hash.js';
+export * from './kexinit.js';
 // the curve implementations share function names (generateKeyPair/deriveShared), so they
 // are exposed as namespaces rather than flattened
 export { curve25519, nistp256 };

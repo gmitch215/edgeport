@@ -4,9 +4,9 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { CLIENT_IDENTIFICATION } from '../../constants';
-import { ProtocolError } from '../../core/errors';
-import type { FramedReader, FramedWriter } from '../../core/framing';
+import { CLIENT_IDENTIFICATION } from '../../constants.js';
+import { ProtocolError } from '../../core/errors.js';
+import type { FramedReader, FramedWriter } from '../../core/framing.js';
 
 const encoder = new TextEncoder();
 

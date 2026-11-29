@@ -31,9 +31,9 @@ import {
 	TimeoutError,
 	type CoreSocket,
 	type FramedWriter
-} from '../core';
-import { fromBase64, randomHex, toBase64 } from '../util';
-import { saslPlain, scramClient, type ScramMechanism } from './sasl';
+} from '../core/index.js';
+import { fromBase64, randomHex, toBase64 } from '../util/index.js';
+import { saslPlain, scramClient, type ScramMechanism } from './sasl.js';
 import {
 	el,
 	findChild,
@@ -47,10 +47,10 @@ import {
 	type StreamEvent,
 	type XmlElement,
 	type XmlNode
-} from './xml';
+} from './xml.js';
 
-export * from './sasl';
-export * from './xml';
+export * from './sasl.js';
+export * from './xml.js';
 
 const PROTO = 'xmpp';
 const DEFAULT_PORT = 5222;
