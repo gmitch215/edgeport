@@ -95,7 +95,7 @@ nats/mqtt/greenmail), readiness via the spec's beforeAll poll. XMPP ejabberd (`d
 LDAPS lesson), so XMPP integration uses tls:'off'. IRC ergo 2.18.0 (`docker/irc`, digest-pinned)
 plaintext 6667, no accounts/SASL required to connect, channels creatable on join, `ip-limits`
 disabled for many local clients (SASL is unit-tested only - ergo accounts need NickServ
-registration, so integration is the plaintext NICK/USER + channel flow). Redis 8.8 alpine (digest-pinned) 6379,
+registration, so integration is the plaintext NICK/USER + channel flow). Redis 8.12 alpine (digest-pinned) 6379,
 `requirepass testpass` for the `default` user plus an ACL user `tester`/`testpass` (so both the
 one-arg and two-arg `AUTH` forms are covered); `redis-cli` healthcheck, speaks RESP2 + RESP3. The
 publickey test key
