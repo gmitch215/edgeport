@@ -1,5 +1,5 @@
-<!DOCTYPE html><html class="default" lang="en" data-base="./"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>edgeport - v1.0.6</title><meta name="description" content="Documentation for edgeport"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="assets/style.css"/><link rel="stylesheet" href="assets/highlight.css"/><script defer src="assets/main.js"></script><script async src="assets/icons.js" id="tsd-icons-script"></script><script async src="assets/search.js" id="tsd-search-script"></script><script async src="assets/navigation.js" id="tsd-nav-script"></script><script async src="assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
-<div class="tsd-toolbar-contents container"><a href="index.html" class="title">edgeport - v1.0.6</a>
+<!DOCTYPE html><html class="default" lang="en" data-base="./"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>edgeport - v1.1.0</title><meta name="description" content="Documentation for edgeport"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="assets/style.css"/><link rel="stylesheet" href="assets/highlight.css"/><script defer src="assets/main.js"></script><script async src="assets/icons.js" id="tsd-icons-script"></script><script async src="assets/search.js" id="tsd-search-script"></script><script async src="assets/navigation.js" id="tsd-nav-script"></script><script async src="assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="index.html" class="title">edgeport - v1.1.0</a>
 <div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
 <ul role="listbox" id="tsd-search-results"></ul>
 <div id="tsd-search-status" aria-live="polite" aria-atomic="true">
@@ -7,7 +7,7 @@
 <div class="container container-main">
 <div class="col-content">
 <div class="tsd-page-title">
-<h1>edgeport - v1.0.6</h1></div>
+<h1>edgeport - v1.1.0</h1></div>
 <div class="tsd-panel tsd-typography"><h1 id="edgeport" class="tsd-anchor-link">edgeport<a href="#edgeport" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h1>
 <blockquote>
 <p>🛜 TCP Library for Cloudflare Workers</p>
@@ -51,8 +51,9 @@ edgeport is written for the Workers runtime from the ground up.</p>
 <p>Workers can open raw TCP sockets, but every existing SSH/mail client depends on Node APIs
 the runtime does not provide. edgeport is:</p>
 <ul>
-<li><strong>Workers-Native.</strong> One small core is the only code that imports <code>cloudflare:sockets</code>;
-every protocol builds on it. Nothing depends on Node.</li>
+<li><strong>Workers-Native.</strong> One small core is the only code that imports <code>cloudflare:sockets</code>, and it
+loads the module on the first connect. Every protocol builds on it, and every subpath imports
+under Node and Bun too.</li>
 <li><strong>TypeScript-first.</strong> The types are the contract and the documentation.</li>
 <li><strong>Tree-Shakeable.</strong> Import only the protocol you use (<code>edgeport/ssh</code>, <code>edgeport/smtp</code>, ...).</li>
 <li><strong>Tested against Real Servers.</strong> Every protocol is verified under <code>workerd</code> against
@@ -686,6 +687,13 @@ integration engine, device fleet management, resilience/recovery, and more - see
 <h2 id="limitations" class="tsd-anchor-link">Limitations<a href="#limitations" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <ul>
 <li><strong>No port 25.</strong> Cloudflare blocks outbound port 25; use 587 or 465 for SMTP.</li>
+<li><strong>Refused destinations.</strong> The runtime refuses Cloudflare addresses, <code>localhost</code> and private
+network addresses. <code>workersRefusal</code> checks those without a socket, using the ranges Cloudflare
+published at <code>https://www.cloudflare.com/ips-v4</code> and <code>ips-v6</code>, fetched 2026-11-27. The lists
+are a floor: an address outside them can still be refused, and a hostname is checked only
+after the runtime resolves it.</li>
+<li><strong>Connecting needs Workers.</strong> <code>connect</code> and <code>connectRaw</code> reject with <code>ConnectionError</code> on a
+runtime without <code>cloudflare:sockets</code>. Use <code>fromStreams</code> there.</li>
 <li><strong>ChaCha20 throughput.</strong> <code>chacha20-poly1305@openssh.com</code> is pure-JS (via <code>@noble/ciphers</code>)
 and slower than the hardware-paced AES-GCM that WebCrypto provides; AES-GCM is preferred
 during negotiation. Watch Worker CPU limits on very large ChaCha transfers.</li>
@@ -734,7 +742,7 @@ building blocks it is assembled from, for tooling that needs them directly:</p>
 <tbody>
 <tr>
 <td><code>edgeport/core</code></td>
-<td>The raw framed TCP transport (<code>connect</code>, <code>CoreSocket</code>, <code>FramedReader</code> / <code>FramedWriter</code>, <code>startTls</code>) plus the shared error vocabulary - to speak a protocol edgeport does not ship on the same buffered transport the built-ins use</td>
+<td>The raw framed TCP transport (<code>connect</code>, <code>CoreSocket</code>, <code>FramedReader</code> / <code>FramedWriter</code>, <code>startTls</code>), the unframed stream socket (<code>connectRaw</code>, <code>fromStreams</code>, <code>RawSocket</code>), <code>workersRefusal</code>, plus the shared error vocabulary - to speak a protocol edgeport does not ship on the same buffered transport the built-ins use</td>
 </tr>
 <tr>
 <td><code>edgeport/wire</code></td>
@@ -759,6 +767,31 @@ building blocks it is assembled from, for tooling that needs them directly:</p>
 
 <p>These are stable but lower-level; most applications only need the protocol modules above.
 <code>edgeport/core</code> is the one module that imports <code>cloudflare:sockets</code> - every protocol is built on it.</p>
+<h3 id="raw-streams" class="tsd-anchor-link">Raw Streams<a href="#raw-streams" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>connectRaw</code> returns a <code>RawSocket</code>: reads return whatever bytes arrived, writes take bytes or a
+string, and <code>closeWrite()</code> half-closes while reads continue. <code>readSome(max)</code> returns 1 to <code>max</code>
+bytes, <code>null</code> at the peer's clean end, and rejects with <code>ConnectionError</code> when the stream errors,
+which is how a reset arrives. A chunk larger than <code>max</code> is split across calls, and a read that
+times out keeps its place, so late bytes reach the next call. Reads carry bytes only; decode with
+a streaming <code>TextDecoder</code> if you need text.</p>
+<pre><code class="typescript"><span class="hl-4">import</span><span class="hl-1"> { </span><span class="hl-5">connectRaw</span><span class="hl-1"> } </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;edgeport/core&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-6">await using</span><span class="hl-1"> </span><span class="hl-8">sock</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">connectRaw</span><span class="hl-1">({ </span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-2">&#39;cache.example.org&#39;</span><span class="hl-1">, </span><span class="hl-5">port:</span><span class="hl-1"> </span><span class="hl-10">6379</span><span class="hl-1"> });</span><br/><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">sock</span><span class="hl-1">.</span><span class="hl-0">write</span><span class="hl-1">(</span><span class="hl-2">&#39;PING</span><span class="hl-9">\r\n</span><span class="hl-2">&#39;</span><span class="hl-1">);</span><br/><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">sock</span><span class="hl-1">.</span><span class="hl-0">closeWrite</span><span class="hl-1">();</span><br/><span class="hl-4">for</span><span class="hl-1"> (</span><span class="hl-6">let</span><span class="hl-1"> </span><span class="hl-5">bytes</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">sock</span><span class="hl-1">.</span><span class="hl-0">readSome</span><span class="hl-1">(</span><span class="hl-10">4096</span><span class="hl-1">); </span><span class="hl-5">bytes</span><span class="hl-1">; </span><span class="hl-5">bytes</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">sock</span><span class="hl-1">.</span><span class="hl-0">readSome</span><span class="hl-1">(</span><span class="hl-10">4096</span><span class="hl-1">)) {</span><br/><span class="hl-1">	</span><span class="hl-5">console</span><span class="hl-1">.</span><span class="hl-0">log</span><span class="hl-1">(</span><span class="hl-5">bytes</span><span class="hl-1">.</span><span class="hl-5">length</span><span class="hl-1">);</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p><code>sock.writer</code> is the underlying <code>WritableStreamDefaultWriter</code>. Its <code>desiredSize</code> reaches 0 when the
+peer stops reading, and <code>ready</code> stays pending until it resumes.</p>
+<p><code>fromStreams(readable, writable)</code> builds the same socket from any pair of web streams, so code
+written against <code>RawSocket</code> also runs on Node or Bun:</p>
+<pre><code class="typescript"><span class="hl-4">import</span><span class="hl-1"> { </span><span class="hl-5">fromStreams</span><span class="hl-1"> } </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;edgeport/core&#39;</span><span class="hl-1">;</span><br/><span class="hl-4">import</span><span class="hl-1"> </span><span class="hl-5">net</span><span class="hl-1"> </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;node:net&#39;</span><span class="hl-1">;</span><br/><span class="hl-4">import</span><span class="hl-1"> { </span><span class="hl-5">Duplex</span><span class="hl-1"> } </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;node:stream&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">tcp</span><span class="hl-1"> = </span><span class="hl-5">net</span><span class="hl-1">.</span><span class="hl-0">connect</span><span class="hl-1">({ </span><span class="hl-5">host:</span><span class="hl-1"> </span><span class="hl-2">&#39;127.0.0.1&#39;</span><span class="hl-1">, </span><span class="hl-5">port:</span><span class="hl-1"> </span><span class="hl-10">7000</span><span class="hl-1">, </span><span class="hl-5">allowHalfOpen:</span><span class="hl-1"> </span><span class="hl-6">true</span><span class="hl-1"> });</span><br/><span class="hl-6">const</span><span class="hl-1"> { </span><span class="hl-8">readable</span><span class="hl-1">, </span><span class="hl-8">writable</span><span class="hl-1"> } = </span><span class="hl-5">Duplex</span><span class="hl-1">.</span><span class="hl-0">toWeb</span><span class="hl-1">(</span><span class="hl-5">tcp</span><span class="hl-1">);</span><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">closed</span><span class="hl-1"> = </span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-7">Promise</span><span class="hl-1">((</span><span class="hl-5">resolve</span><span class="hl-1">) </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-5">tcp</span><span class="hl-1">.</span><span class="hl-0">once</span><span class="hl-1">(</span><span class="hl-2">&#39;close&#39;</span><span class="hl-1">, </span><span class="hl-5">resolve</span><span class="hl-1">));</span><br/><span class="hl-6">await using</span><span class="hl-1"> </span><span class="hl-8">sock</span><span class="hl-1"> = </span><span class="hl-0">fromStreams</span><span class="hl-1">(</span><span class="hl-5">readable</span><span class="hl-1">, </span><span class="hl-5">writable</span><span class="hl-1">, { </span><span class="hl-5">closed</span><span class="hl-1">, </span><span class="hl-0">close</span><span class="hl-5">:</span><span class="hl-1"> () </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-5">tcp</span><span class="hl-1">.</span><span class="hl-0">destroy</span><span class="hl-1">() });</span><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">hello</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">sock</span><span class="hl-1">.</span><span class="hl-0">readSome</span><span class="hl-1">(</span><span class="hl-10">64</span><span class="hl-1">);</span>
+</code><button type="button">Copy</button></pre>
+
+<p><code>workersRefusal(hostname, port)</code> reports whether the Workers runtime is known to refuse a
+destination, without opening a socket. It returns <code>{ reason, detail }</code> for <code>loopback</code>, <code>private</code>,
+<code>link-local</code>, <code>cloudflare</code>, <code>port-25</code> and <code>invalid</code>, or <code>null</code>. A <code>null</code> means the destination is
+not known to be refused, not that it is allowed: names other than <code>localhost</code> are checked by the
+runtime after resolution. The Cloudflare ranges are the lists published on 2026-11-27.</p>
+<pre><code class="typescript"><span class="hl-4">import</span><span class="hl-1"> { </span><span class="hl-5">workersRefusal</span><span class="hl-1"> } </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;edgeport/core&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-0">workersRefusal</span><span class="hl-1">(</span><span class="hl-2">&#39;10.0.0.5&#39;</span><span class="hl-1">, </span><span class="hl-10">6379</span><span class="hl-1">); </span><span class="hl-3">// { reason: &#39;private&#39;, detail: &#39;10.0.0.5 is a private network address&#39; }</span><br/><span class="hl-0">workersRefusal</span><span class="hl-1">(</span><span class="hl-2">&#39;cache.example.org&#39;</span><span class="hl-1">, </span><span class="hl-10">6379</span><span class="hl-1">); </span><span class="hl-3">// null</span>
+</code><button type="button">Copy</button></pre>
+
 <h2 id="api-reference" class="tsd-anchor-link">API Reference<a href="#api-reference" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p>Full generated API docs: see the published TypeDoc site (built from source by
 <code>bun run docs:build</code>).</p>
@@ -916,11 +949,14 @@ building blocks it is assembled from, for tooling that needs them directly:</p>
 <li><a href="#error-handling"><span>Error <wbr/>Handling</span></a></li>
 <li><a href="#limitations"><span>Limitations</span></a></li>
 <li><a href="#advanced-building-block-exports"><span>Advanced: <wbr/>Building-<wbr/>Block <wbr/>Exports</span></a></li>
+<li>
+<ul>
+<li><a href="#raw-streams"><span>Raw <wbr/>Streams</span></a></li></ul></li>
 <li><a href="#api-reference"><span>API <wbr/>Reference</span></a></li>
 <li><a href="#contributing"><span>Contributing</span></a></li>
 <li><a href="#license"><span>License</span></a></li></ul></div></details></div>
 <div class="site-menu">
-<nav class="tsd-navigation"><a href="modules.html">edgeport - v1.0.6</a>
+<nav class="tsd-navigation"><a href="modules.html">edgeport - v1.1.0</a>
 <ul class="tsd-small-nested-navigation" id="tsd-nav-container">
 <li>Loading...</li></ul></nav></div></div></div><footer>
 <p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
