@@ -44,8 +44,9 @@ edgeport is written for the Workers runtime from the ground up.
 Workers can open raw TCP sockets, but every existing SSH/mail client depends on Node APIs
 the runtime does not provide. edgeport is:
 
-- **Workers-Native.** One small core is the only code that imports `cloudflare:sockets`;
-  every protocol builds on it. Nothing depends on Node.
+- **Workers-Native.** One small core is the only code that imports `cloudflare:sockets`, and it
+  loads the module on the first connect. Every protocol builds on it, and every subpath imports
+  under Node and Bun too.
 - **TypeScript-first.** The types are the contract and the documentation.
 - **Tree-Shakeable.** Import only the protocol you use (`edgeport/ssh`, `edgeport/smtp`, ...).
 - **Tested against Real Servers.** Every protocol is verified under `workerd` against
@@ -1731,6 +1732,13 @@ try {
 ## Limitations
 
 - **No port 25.** Cloudflare blocks outbound port 25; use 587 or 465 for SMTP.
+- **Refused destinations.** The runtime refuses Cloudflare addresses, `localhost` and private
+  network addresses. `workersRefusal` checks those without a socket, using the ranges Cloudflare
+  published at `https://www.cloudflare.com/ips-v4` and `ips-v6`, fetched 2026-11-27. The lists
+  are a floor: an address outside them can still be refused, and a hostname is checked only
+  after the runtime resolves it.
+- **Connecting needs Workers.** `connect` and `connectRaw` reject with `ConnectionError` on a
+  runtime without `cloudflare:sockets`. Use `fromStreams` there.
 - **ChaCha20 throughput.** `chacha20-poly1305@openssh.com` is pure-JS (via `@noble/ciphers`)
   and slower than the hardware-paced AES-GCM that WebCrypto provides; AES-GCM is preferred
   during negotiation. Watch Worker CPU limits on very large ChaCha transfers.
@@ -1771,13 +1779,13 @@ try {
 Beyond the protocol modules, edgeport publishes the low-level transport core and the SSH
 building blocks it is assembled from, for tooling that needs them directly:
 
-| Import            | Provides                                                                                                                                                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `edgeport/core`   | The raw framed TCP transport (`connect`, `CoreSocket`, `FramedReader` / `FramedWriter`, `startTls`) plus the shared error vocabulary - to speak a protocol edgeport does not ship on the same buffered transport the built-ins use |
-| `edgeport/wire`   | SSH binary wire codecs (`SshReader`, `SshWriter`, `toMpintBody`)                                                                                                                                                                   |
-| `edgeport/crypto` | hashes/HMAC, the SSH packet ciphers (`createPacketCipher`, `cipherSizes`), host/user keys (`verifyHostSignature`, `loadUserKey`)                                                                                                   |
-| `edgeport/kex`    | KEXINIT negotiation, the exchange hash + key schedule, `createKex`, and the `curve25519`/`nistp256` namespaces                                                                                                                     |
-| `edgeport/auth`   | SSH user authentication (`authenticate`)                                                                                                                                                                                           |
+| Import            | Provides                                                                                                                                                                                                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `edgeport/core`   | The raw framed TCP transport (`connect`, `CoreSocket`, `FramedReader` / `FramedWriter`, `startTls`), the unframed stream socket (`connectRaw`, `fromStreams`, `RawSocket`), `workersRefusal`, plus the shared error vocabulary - to speak a protocol edgeport does not ship on the same buffered transport the built-ins use |
+| `edgeport/wire`   | SSH binary wire codecs (`SshReader`, `SshWriter`, `toMpintBody`)                                                                                                                                                                                                                                                             |
+| `edgeport/crypto` | hashes/HMAC, the SSH packet ciphers (`createPacketCipher`, `cipherSizes`), host/user keys (`verifyHostSignature`, `loadUserKey`)                                                                                                                                                                                             |
+| `edgeport/kex`    | KEXINIT negotiation, the exchange hash + key schedule, `createKex`, and the `curve25519`/`nistp256` namespaces                                                                                                                                                                                                               |
+| `edgeport/auth`   | SSH user authentication (`authenticate`)                                                                                                                                                                                                                                                                                     |
 
 ```typescript
 import { connect } from 'edgeport/core';
@@ -1793,6 +1801,57 @@ const line = await sock.reader.readLine();
 
 These are stable but lower-level; most applications only need the protocol modules above.
 `edgeport/core` is the one module that imports `cloudflare:sockets` - every protocol is built on it.
+
+### Raw Streams
+
+`connectRaw` returns a `RawSocket`: reads return whatever bytes arrived, writes take bytes or a
+string, and `closeWrite()` half-closes while reads continue. `readSome(max)` returns 1 to `max`
+bytes, `null` at the peer's clean end, and rejects with `ConnectionError` when the stream errors,
+which is how a reset arrives. A chunk larger than `max` is split across calls, and a read that
+times out keeps its place, so late bytes reach the next call. Reads carry bytes only; decode with
+a streaming `TextDecoder` if you need text.
+
+```typescript
+import { connectRaw } from 'edgeport/core';
+
+await using sock = await connectRaw({ hostname: 'cache.example.org', port: 6379 });
+await sock.write('PING\r\n');
+await sock.closeWrite();
+for (let bytes = await sock.readSome(4096); bytes; bytes = await sock.readSome(4096)) {
+	console.log(bytes.length);
+}
+```
+
+`sock.writer` is the underlying `WritableStreamDefaultWriter`. Its `desiredSize` reaches 0 when the
+peer stops reading, and `ready` stays pending until it resumes.
+
+`fromStreams(readable, writable)` builds the same socket from any pair of web streams, so code
+written against `RawSocket` also runs on Node or Bun:
+
+```typescript
+import { fromStreams } from 'edgeport/core';
+import net from 'node:net';
+import { Duplex } from 'node:stream';
+
+const tcp = net.connect({ host: '127.0.0.1', port: 7000, allowHalfOpen: true });
+const { readable, writable } = Duplex.toWeb(tcp);
+const closed = new Promise((resolve) => tcp.once('close', resolve));
+await using sock = fromStreams(readable, writable, { closed, close: () => tcp.destroy() });
+const hello = await sock.readSome(64);
+```
+
+`workersRefusal(hostname, port)` reports whether the Workers runtime is known to refuse a
+destination, without opening a socket. It returns `{ reason, detail }` for `loopback`, `private`,
+`link-local`, `cloudflare`, `port-25` and `invalid`, or `null`. A `null` means the destination is
+not known to be refused, not that it is allowed: names other than `localhost` are checked by the
+runtime after resolution. The Cloudflare ranges are the lists published on 2026-11-27.
+
+```typescript
+import { workersRefusal } from 'edgeport/core';
+
+workersRefusal('10.0.0.5', 6379); // { reason: 'private', detail: '10.0.0.5 is a private network address' }
+workersRefusal('cache.example.org', 6379); // null
+```
 
 ## API Reference
 

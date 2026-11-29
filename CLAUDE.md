@@ -14,8 +14,11 @@ Workers-compatible, external.
 ## Architecture
 
 - `src/core/` is the **only** code that imports `cloudflare:sockets` (the maintainability
-  invariant). It provides `connect` / `startTls` / a buffered framed reader+writer / the
-  shared error vocabulary. Never import `cloudflare:sockets` anywhere else.
+  invariant), and it imports it lazily (`await import(...)` in `_openRuntimeSocket`, so every
+  subpath loads under node and bun). It provides `connect` / `startTls` / a buffered framed
+  reader+writer / the raw stream socket (`connectRaw`, `fromStreams`) / `workersRefusal` / the
+  shared error vocabulary. Never import `cloudflare:sockets` anywhere else, and never make that
+  import static.
 - Each protocol lives under `src/<proto>/` and builds on the core. WebSocket is the
   exception: it uses the platform WebSocket API (fetch upgrade), not the raw-TCP core.
 - Public surface per protocol: `connect(opts) -> session` (AsyncDisposable, `await using`)
@@ -24,7 +27,9 @@ Workers-compatible, external.
 - Subpath exports (`edgeport/ssh`, etc.) keep bundles tree-shakeable. `core/` is still the ONLY
   code that imports `cloudflare:sockets`, but as of v1.0.4 it is also published as `edgeport/core`
   (low-level framed-TCP access for protocols edgeport does not ship); the import invariant is
-  unchanged (never import `cloudflare:sockets` outside `src/core/`).
+  unchanged (never import `cloudflare:sockets` outside `src/core/`). v1.1.0 adds `RawSocket` and
+  `workersRefusal` to it; the Cloudflare range lists in `src/core/cloudflare-ranges.ts` carry
+  their fetch date and sha256, so refresh them from `https://www.cloudflare.com/ips-v4` / `ips-v6`.
 
 ## SSH crypto notes (the high-risk code)
 
