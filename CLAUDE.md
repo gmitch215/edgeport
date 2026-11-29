@@ -63,7 +63,7 @@ bun run prettier                               # format
 3. **Integration** (`test/integration/`, gated by `INTEGRATION=1`) - real servers via
    `docker/compose.yml` (images pinned as `tag@sha256:digest` - readable version + reproducible
    digest; docker pulls by digest, the tag is for humans/Renovate), run under `workerd` via
-   `@cloudflare/vitest-pool-workers`. Integration runs serially (shared servers).
+   `@cloudflare/vitest-plugin`. Integration runs serially (shared servers).
 
 **Maximize coverage when writing tests (applies to the whole project).** Coverage is measured on
 the gate run (unit + KAT, `istanbul` over `src/**`); integration does not count toward it. Take the
