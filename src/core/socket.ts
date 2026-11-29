@@ -1,16 +1,16 @@
 /**
  * @fileoverview The private core transport: the only module in edgeport that imports
- * `cloudflare:sockets`.
+ * `cloudflare:sockets`, and it imports it lazily.
  *
  * Every protocol is built on {@link connect}, {@link CoreSocket}, and the framing layer,
  * and none of them touch the runtime socket API directly. Keeping this the single
  * chokepoint is the central maintainability invariant of the library: the surface that
- * depends on the Workers runtime is one small file.
+ * depends on the Workers runtime is one small file. The module loads on the first connect,
+ * so every edgeport subpath imports under node and bun.
  *
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { connect as cfConnect } from 'cloudflare:sockets';
 import { ConnectionError, TimeoutError } from './errors';
 import {
 	StreamFramedReader,
@@ -76,9 +76,13 @@ export interface CoreSocket extends AsyncDisposable {
 	close(): Promise<void>;
 }
 
-// the structural shape of a cloudflare:sockets Socket we rely on (typed loosely because
-// the runtime types expose readable/writable as `unknown`)
-interface RuntimeSocket {
+/**
+ * The structural shape of a `cloudflare:sockets` Socket that edgeport relies on (typed loosely
+ * because the runtime types expose readable/writable as `unknown`).
+ *
+ * @internal
+ */
+export interface RuntimeSocket {
 	readable: ReadableStream<Uint8Array>;
 	writable: WritableStream<Uint8Array>;
 	opened: Promise<unknown>;
@@ -130,28 +134,62 @@ class CoreSocketImpl implements CoreSocket {
 }
 
 /**
- * Opens a TCP connection (optionally TLS) and returns a buffered {@link CoreSocket}.
+ * The shape of the `cloudflare:sockets` module that edgeport uses.
  *
- * Resolves once the underlying socket reports it is open, or rejects with
- * {@link TimeoutError} if the connect deadline elapses and {@link ConnectionError} for any
- * other failure.
- *
- * @param opts - Connection options.
- * @returns The connected socket.
- * @throws {TimeoutError} If the connect deadline elapses.
- * @throws {ConnectionError} If the connection cannot be established.
- * @since 1.0.0
+ * @internal
  */
-export async function connect(opts: ConnectOptions): Promise<CoreSocket> {
-	const secureTransport = opts.tls ?? 'off';
+export interface SocketsModule {
+	connect(address: { hostname: string; port: number }, options: unknown): unknown;
+}
+
+/**
+ * Loads the `cloudflare:sockets` module. A test passes its own loader to drive the branch for a
+ * runtime without the module.
+ *
+ * @internal
+ */
+export type SocketsLoader = () => Promise<SocketsModule>;
+
+const loadSockets: SocketsLoader = () => import('cloudflare:sockets');
+
+/**
+ * Opens a runtime socket and races its `opened` promise against the connect deadline.
+ *
+ * Shared by {@link connect} and `connectRaw`. The module is imported on the first call, so
+ * importing edgeport never touches `cloudflare:sockets`.
+ *
+ * @internal
+ */
+export async function _openRuntimeSocket(
+	opts: {
+		hostname: string;
+		port: number;
+		secureTransport: 'off' | 'on' | 'starttls';
+		allowHalfOpen: boolean;
+		connectTimeoutMs?: number;
+	},
+	load: SocketsLoader = loadSockets
+): Promise<RuntimeSocket> {
+	const { hostname, port } = opts;
+	let sockets: SocketsModule;
+	try {
+		sockets = await load();
+	} catch (cause) {
+		throw new ConnectionError(
+			`connecting needs the cloudflare:sockets module, which this runtime does not provide; ` +
+				`use fromStreams from edgeport/core to wrap streams from another runtime`,
+			{ cause }
+		);
+	}
+
 	let socket: RuntimeSocket;
 	try {
-		socket = cfConnect(
-			{ hostname: opts.hostname, port: opts.port },
-			{ secureTransport, allowHalfOpen: opts.allowHalfOpen ?? false }
-		) as unknown as RuntimeSocket;
+		socket = sockets.connect(
+			{ hostname, port },
+			{ secureTransport: opts.secureTransport, allowHalfOpen: opts.allowHalfOpen }
+		) as RuntimeSocket;
 	} catch (cause) {
-		throw new ConnectionError(`failed to connect to ${opts.hostname}:${opts.port}`, { cause });
+		throw new ConnectionError(`failed to connect to ${hostname}:${port}`, { cause });
 	}
 
 	const timeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
@@ -159,7 +197,7 @@ export async function connect(opts: ConnectOptions): Promise<CoreSocket> {
 	try {
 		const deadline = new Promise<never>((_, reject) => {
 			timer = setTimeout(
-				() => reject(new TimeoutError(`connect to ${opts.hostname}:${opts.port} timed out`)),
+				() => reject(new TimeoutError(`connect to ${hostname}:${port} timed out`)),
 				timeoutMs
 			);
 		});
@@ -167,10 +205,52 @@ export async function connect(opts: ConnectOptions): Promise<CoreSocket> {
 	} catch (err) {
 		await socket.close().catch(() => {});
 		if (err instanceof TimeoutError) throw err;
-		throw new ConnectionError(`failed to open ${opts.hostname}:${opts.port}`, { cause: err });
+		throw new ConnectionError(`failed to open ${hostname}:${port}`, { cause: err });
 	} finally {
 		clearTimeout(timer);
 	}
+	return socket;
+}
 
+/**
+ * {@link connect} with a replaceable module loader.
+ *
+ * @internal
+ */
+export async function _connectWith(
+	opts: ConnectOptions,
+	load?: SocketsLoader
+): Promise<CoreSocket> {
+	const secureTransport = opts.tls ?? 'off';
+	const socket = await _openRuntimeSocket(
+		{
+			hostname: opts.hostname,
+			port: opts.port,
+			secureTransport,
+			allowHalfOpen: opts.allowHalfOpen ?? false,
+			connectTimeoutMs: opts.connectTimeoutMs
+		},
+		load
+	);
 	return new CoreSocketImpl(socket, secureTransport === 'starttls');
+}
+
+/**
+ * Opens a TCP connection (optionally TLS) and returns a buffered {@link CoreSocket}.
+ *
+ * Resolves once the underlying socket reports it is open, or rejects with
+ * {@link TimeoutError} if the connect deadline elapses and {@link ConnectionError} for any
+ * other failure. The `cloudflare:sockets` module loads on the first call, so a runtime
+ * without it (node, bun) can import edgeport and rejects here with a {@link ConnectionError}
+ * that names the module.
+ *
+ * @param opts - Connection options.
+ * @returns The connected socket.
+ * @throws {TimeoutError} If the connect deadline elapses.
+ * @throws {ConnectionError} If the connection cannot be established or the runtime has no
+ *   `cloudflare:sockets`.
+ * @since 1.0.0
+ */
+export function connect(opts: ConnectOptions): Promise<CoreSocket> {
+	return _connectWith(opts);
 }

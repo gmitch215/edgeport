@@ -1,13 +1,16 @@
 /**
  * @fileoverview The low-level transport core: {@link connect}, the buffered framed
- * reader/writer, and the shared error vocabulary.
+ * reader/writer, the raw stream socket and the shared error vocabulary.
  *
- * This is the one module in edgeport that imports `cloudflare:sockets`, and every protocol is
- * built on it. It is published as `edgeport/core` for consumers who need raw framed TCP - open a
- * socket, read exact byte counts or delimited frames, write lines, upgrade to TLS - without a
- * higher-level protocol on top. Most code should import a protocol subpath (`edgeport/ssh`,
- * `edgeport/smtp`, ...) instead; reach for `edgeport/core` when you are speaking a protocol
- * edgeport does not yet ship and want the same buffered transport the built-in protocols use.
+ * This is the one module in edgeport that imports `cloudflare:sockets` (lazily, on the first
+ * connect), and every protocol is built on it. It is published as `edgeport/core` for consumers
+ * who need raw framed TCP - open a socket, read exact byte counts or delimited frames, write
+ * lines, upgrade to TLS - without a higher-level protocol on top. Most code should import a
+ * protocol subpath (`edgeport/ssh`, `edgeport/smtp`, ...) instead; reach for `edgeport/core`
+ * when you are speaking a protocol edgeport does not yet ship and want the same buffered
+ * transport the built-in protocols use. {@link connectRaw} and {@link fromStreams} give an
+ * unframed byte stream with partial reads and half-close, and {@link workersRefusal} says which
+ * destinations the Workers runtime refuses.
  *
  * @author Gregory Mitchell
  * @since 1.0.4
@@ -23,4 +26,6 @@
  */
 export * from './errors';
 export * from './framing';
+export * from './raw';
+export * from './refusal';
 export * from './socket';

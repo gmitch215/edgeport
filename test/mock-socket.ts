@@ -4,7 +4,9 @@ import {
 	type FramedReader,
 	type FramedWriter
 } from '../src/core/framing';
+import { fromStreams, type RawSocket } from '../src/core/raw';
 import type { CoreSocket } from '../src/core/socket';
+import { withTimeout } from '../src/util/timeout';
 
 /** The server half of a mock connection, driven by the test. */
 export interface MockServerEnd {
@@ -98,4 +100,55 @@ export function mockConnection(): MockConnection {
 	};
 
 	return { socket, server, startTlsCount: () => socket.tlsCount };
+}
+
+/** The server half of a raw connection, driven by the test. */
+export interface RawServerEnd {
+	/** Sends bytes to the client. */
+	write(chunk: Uint8Array | string): Promise<void>;
+	/** Ends the server->client stream cleanly. */
+	end(): Promise<void>;
+	/** Errors the server->client stream, simulating a reset. */
+	reset(reason?: unknown): Promise<void>;
+	/** Reads the next chunk the client sent, or `null` once the client closed its write side. */
+	read(timeoutMs?: number): Promise<Uint8Array | null>;
+	/** Cancels the client->server stream, so the client's writes fail. */
+	cancelRead(reason?: unknown): Promise<void>;
+}
+
+/** A {@link RawSocket} over an in-memory pipe plus the server end the test drives. */
+export interface RawConnection {
+	socket: RawSocket;
+	server: RawServerEnd;
+}
+
+/**
+ * Creates a connected {@link RawSocket} over {@link fromStreams} and its server end.
+ *
+ * `highWaterMark` sizes both pipes in chunks; the default is large enough that writes never wait,
+ * and a small value makes the client's `writer.desiredSize` reach 0 while the server is not reading.
+ */
+export function rawConnection(highWaterMark = 1 << 20): RawConnection {
+	const strat = { highWaterMark };
+	const c2s = new TransformStream<Uint8Array, Uint8Array>(undefined, strat, strat);
+	const s2c = new TransformStream<Uint8Array, Uint8Array>(undefined, strat, strat);
+	const socket = fromStreams(s2c.readable, c2s.writable);
+
+	const serverReader = c2s.readable.getReader();
+	const serverWriter = s2c.writable.getWriter();
+	const encoder = new TextEncoder();
+	const server: RawServerEnd = {
+		write: (chunk) => serverWriter.write(typeof chunk === 'string' ? encoder.encode(chunk) : chunk),
+		end: () => serverWriter.close(),
+		reset: (reason) => serverWriter.abort(reason),
+		read: (timeoutMs) =>
+			withTimeout(
+				serverReader.read().then(({ value, done }) => (done ? null : value)),
+				timeoutMs,
+				'server read'
+			),
+		cancelRead: (reason) => serverReader.cancel(reason)
+	};
+
+	return { socket, server };
 }
