@@ -16,7 +16,7 @@ services:
       - '127.0.0.1:2222:2222'
 
   dropbear:
-    image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     command:
       - sh
       - -c
@@ -91,7 +91,7 @@ services:
       - '127.0.0.1:636:636'
 
   ldap-seed:
-    image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     depends_on:
       - openldap
     volumes:
@@ -121,7 +121,7 @@ services:
       - '127.0.0.1:61613:61613'
 
   syslog:
-    image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     command:
       - sh
       - -c
@@ -185,7 +185,7 @@ services:
       - '127.0.0.1:5222:5222' # xmpp c2s (plaintext)
 
   redis:
-    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
     # requirepass covers the default user (AUTH <pass>); the ACL user covers AUTH <user> <pass>
     command:
       [
