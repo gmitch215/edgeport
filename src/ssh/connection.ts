@@ -238,8 +238,38 @@ export class SshConnection {
 		number,
 		(ch: { remoteId: number; window: number; maxPacket: number } | null) => void
 	>();
+	#keepalive: ReturnType<typeof setInterval> | undefined;
+	#unanswered = 0;
 	constructor(private readonly transport: SshTransport) {
 		void this.#runPump(); // background reader; errors fail open channels internally
+	}
+
+	/**
+	 * @internal sends a `keepalive@openssh.com` global request every `intervalMs` (OpenSSH's
+	 * ServerAliveInterval) and closes the connection once `countMax` in a row go unanswered
+	 * (ServerAliveCountMax); stops when the connection ends.
+	 */
+	_keepAlive(intervalMs: number, countMax: number): void {
+		this.#keepalive = setInterval(() => {
+			if (this.#unanswered >= countMax) {
+				this.#stopKeepAlive();
+				void this.transport.close().catch(() => {});
+				return;
+			}
+			this.#unanswered++;
+			void this._send(
+				new SshWriter()
+					.byte(Msg.GLOBAL_REQUEST)
+					.string('keepalive@openssh.com')
+					.boolean(true)
+					.bytes()
+			).catch(() => {});
+		}, intervalMs);
+	}
+
+	#stopKeepAlive(): void {
+		clearInterval(this.#keepalive);
+		this.#keepalive = undefined;
 	}
 
 	/** @internal sends a connection-layer packet (held during an in-flight rekey). */
@@ -259,6 +289,7 @@ export class SshConnection {
 				await this.#dispatch(p);
 			}
 		} catch (err) {
+			this.#stopKeepAlive();
 			for (const ch of this.#channels.values()) ch._fail(err);
 			for (const w of this.#openWaiters.values()) w(null);
 			this.#openWaiters.clear();
@@ -333,6 +364,10 @@ export class SshConnection {
 				break;
 			case Msg.GLOBAL_REQUEST:
 				await this.transport.send(new SshWriter().byte(Msg.REQUEST_FAILURE).bytes());
+				break;
+			case Msg.REQUEST_SUCCESS:
+			case Msg.REQUEST_FAILURE:
+				this.#unanswered = 0; // a keepalive reply: the only global request we send
 				break;
 			default:
 				break; // ignore other connection-layer messages

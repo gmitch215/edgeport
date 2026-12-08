@@ -66,6 +66,22 @@ export interface SshConnectOptions {
 	timeoutMs?: number;
 	/** Auto re-exchange keys after roughly this many bytes (default 1 GiB; 0 disables). */
 	rekeyThresholdBytes?: number;
+	/**
+	 * Sends a `keepalive@openssh.com` request this often while connected, like OpenSSH's
+	 * `ServerAliveInterval` (default 0, off). It keeps an idle connection open through NAT and
+	 * firewalls, and closes it once the server stops answering (see {@link keepaliveCountMax}).
+	 * In a Durable Object the pending timer also keeps the object in memory while connected.
+	 *
+	 * @since 1.2.0
+	 */
+	keepaliveIntervalMs?: number;
+	/**
+	 * Keepalive requests in a row that may go unanswered before the connection is closed, like
+	 * OpenSSH's `ServerAliveCountMax` (default 3).
+	 *
+	 * @since 1.2.0
+	 */
+	keepaliveCountMax?: number;
 }
 
 /** The result of running a command to completion. */
@@ -710,7 +726,10 @@ export async function connect(opts: SshConnectOptions): Promise<SshSession> {
 		await transport.close().catch(() => {});
 		throw err;
 	}
-	return new Session(new SshConnection(transport));
+	const connection = new SshConnection(transport);
+	if (opts.keepaliveIntervalMs && opts.keepaliveIntervalMs > 0)
+		connection._keepAlive(opts.keepaliveIntervalMs, opts.keepaliveCountMax ?? 3);
+	return new Session(connection);
 }
 
 /**

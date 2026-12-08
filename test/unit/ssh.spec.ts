@@ -1100,6 +1100,59 @@ describe('SshChannel close handshake (RFC 4254 5.3)', () => {
 	});
 });
 
+describe('SSH keepalive (OpenSSH ServerAliveInterval)', () => {
+	// a transport whose read only ends when it is closed, like a silent server
+	class SilentTransport extends FakeTransport {
+		closes = 0;
+		#end?: (err: unknown) => void;
+		override read(): Promise<Uint8Array> {
+			return new Promise((_, reject) => (this.#end = reject));
+		}
+		override close(): Promise<void> {
+			this.closes++;
+			this.#end?.(new ConnectionError('closed'));
+			return Promise.resolve();
+		}
+	}
+	const keepalives = (sent: Uint8Array[]) => sent.filter((p) => p[0] === Msg.GLOBAL_REQUEST).length;
+	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+	it('sends keepalive@openssh.com with want-reply on the interval', async () => {
+		const t = new FakeTransport();
+		const conn = new SshConnection(t as unknown as SshTransport);
+		conn._keepAlive(5, 1000);
+		await wait(40);
+		const request = t.sent.find((p) => p[0] === Msg.GLOBAL_REQUEST);
+		if (!request) throw new Error('no keepalive was sent');
+		const r = new SshReader(request);
+		r.byte();
+		expect(r.stringUtf8()).toBe('keepalive@openssh.com');
+		expect(r.boolean()).toBe(true);
+		expect(keepalives(t.sent)).toBeGreaterThan(1);
+		await t.close();
+	});
+
+	it('closes after countMax unanswered requests, and keeps going while the server answers', async () => {
+		const t = new SilentTransport();
+		const conn = new SshConnection(t as unknown as SshTransport);
+		conn._keepAlive(5, 2);
+		await wait(60);
+		expect(t.closes).toBe(1); // unanswered: closed after two
+		const sent = keepalives(t.sent);
+		await wait(30);
+		expect(keepalives(t.sent)).toBe(sent); // and the timer stopped with it
+
+		const answered = new FakeTransport();
+		const live = new SshConnection(answered as unknown as SshTransport);
+		live._keepAlive(5, 2);
+		for (let i = 0; i < 10; i++) {
+			await wait(6);
+			answered.inject(new SshWriter().byte(Msg.REQUEST_FAILURE).bytes());
+		}
+		expect(keepalives(answered.sent)).toBeGreaterThan(3); // still running past countMax
+	});
+});
+
 describe('ssh key fingerprint', () => {
 	it('formats the OpenSSH SHA256 fingerprint of a key blob (KAT)', async () => {
 		// SHA-256("abc") base64 (standard alphabet, unpadded) is a fixed, ssh-keygen-compatible vector
