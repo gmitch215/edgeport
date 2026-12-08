@@ -417,7 +417,33 @@ describe('authentication', () => {
 
 		it('throws AuthError when no method is supplied', async () => {
 			const { t } = mockTransport([serviceAccept()]);
-			await expect(authenticate(t, { username: 'u' })).rejects.toBeInstanceOf(AuthError);
+			const err = await authenticate(t, { username: 'u' }).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toBeUndefined();
+		});
+
+		it('reports the methods the server still accepts when every attempt is rejected', async () => {
+			const { t } = mockTransport([serviceAccept(), failure()]);
+			const err = await authenticate(t, { username: 'u', password: 'p' }).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toEqual(['publickey']);
+		});
+
+		it('keeps the list from the last rejection across methods', async () => {
+			const failureWith = (methods: string[]) =>
+				new SshWriter().byte(Msg.USERAUTH_FAILURE).nameList(methods).boolean(false).bytes();
+			const { t } = mockTransport([
+				serviceAccept(),
+				failureWith(['password', 'keyboard-interactive']),
+				infoRequest(),
+				failureWith(['publickey', 'keyboard-interactive'])
+			]);
+			const err = await authenticate(t, {
+				username: 'u',
+				password: 'bad',
+				onKeyboardInteractive: async () => ['bad']
+			}).catch((e: unknown) => e);
+			expect((err as AuthError).methods).toEqual(['publickey', 'keyboard-interactive']);
 		});
 
 		it('skips USERAUTH_BANNER before the result', async () => {

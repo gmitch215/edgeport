@@ -56,7 +56,19 @@ async function readAuthReply(t: PacketTransport): Promise<Uint8Array> {
 	}
 }
 
-async function tryPassword(t: PacketTransport, user: string, password: string): Promise<boolean> {
+// the methods a USERAUTH_FAILURE says can continue (RFC 4252 section 5.1)
+function canContinue(p: Uint8Array): string[] | undefined {
+	if (p[0] !== Msg.USERAUTH_FAILURE) return undefined;
+	const r = new SshReader(p);
+	r.byte();
+	return r.nameList();
+}
+
+async function tryPassword(
+	t: PacketTransport,
+	user: string,
+	password: string
+): Promise<Uint8Array> {
 	await t.send(
 		new SshWriter()
 			.byte(Msg.USERAUTH_REQUEST)
@@ -67,14 +79,14 @@ async function tryPassword(t: PacketTransport, user: string, password: string): 
 			.string(password)
 			.bytes()
 	);
-	return (await readAuthReply(t))[0] === Msg.USERAUTH_SUCCESS;
+	return readAuthReply(t);
 }
 
 async function tryPublicKey(
 	t: PacketTransport,
 	user: string,
 	key: { pem: string; passphrase?: string } | CryptoKey
-): Promise<boolean> {
+): Promise<Uint8Array> {
 	const userKey = await loadUserKey(key);
 	// signed data is the request (with the signature flag set) prefixed by the session id
 	const signed = new SshWriter()
@@ -100,14 +112,14 @@ async function tryPublicKey(
 			.string(signature)
 			.bytes()
 	);
-	return (await readAuthReply(t))[0] === Msg.USERAUTH_SUCCESS;
+	return readAuthReply(t);
 }
 
 async function tryKeyboardInteractive(
 	t: PacketTransport,
 	user: string,
 	answer: (prompts: KeyboardPrompt[]) => Promise<string[]>
-): Promise<boolean> {
+): Promise<Uint8Array> {
 	await t.send(
 		new SshWriter()
 			.byte(Msg.USERAUTH_REQUEST)
@@ -120,8 +132,7 @@ async function tryKeyboardInteractive(
 	);
 	for (;;) {
 		const p = await readAuthReply(t);
-		if (p[0] === Msg.USERAUTH_SUCCESS) return true;
-		if (p[0] === Msg.USERAUTH_FAILURE) return false;
+		if (p[0] === Msg.USERAUTH_SUCCESS || p[0] === Msg.USERAUTH_FAILURE) return p;
 		if (p[0] !== Msg.USERAUTH_INFO_REQUEST)
 			throw new ProtocolError(`unexpected auth reply ${p[0]}`);
 		const r = new SshReader(p);
@@ -145,7 +156,8 @@ async function tryKeyboardInteractive(
  *
  * @param t - The handshaken transport.
  * @param opts - Username and the credentials/callbacks to attempt.
- * @throws {AuthError} If every supplied method is rejected.
+ * @throws {AuthError} If every supplied method is rejected; its `methods` lists what the server
+ *   still accepts.
  * @since 1.0.0
  */
 export async function authenticate(t: PacketTransport, opts: AuthOptions): Promise<void> {
@@ -155,18 +167,25 @@ export async function authenticate(t: PacketTransport, opts: AuthOptions): Promi
 		throw new ProtocolError('ssh-userauth service was not accepted');
 
 	const tried: string[] = [];
+	let methods: string[] | undefined;
+	const succeeded = (reply: Uint8Array) => {
+		if (reply[0] === Msg.USERAUTH_SUCCESS) return true;
+		methods = canContinue(reply) ?? methods;
+		return false;
+	};
 	if (opts.privateKey) {
 		tried.push('publickey');
-		if (await tryPublicKey(t, opts.username, opts.privateKey)) return;
+		if (succeeded(await tryPublicKey(t, opts.username, opts.privateKey))) return;
 	}
 	if (opts.password !== undefined) {
 		tried.push('password');
-		if (await tryPassword(t, opts.username, opts.password)) return;
+		if (succeeded(await tryPassword(t, opts.username, opts.password))) return;
 	}
 	if (opts.onKeyboardInteractive) {
 		tried.push('keyboard-interactive');
-		if (await tryKeyboardInteractive(t, opts.username, opts.onKeyboardInteractive)) return;
+		if (succeeded(await tryKeyboardInteractive(t, opts.username, opts.onKeyboardInteractive)))
+			return;
 	}
 	if (tried.length === 0) throw new AuthError('no authentication method provided');
-	throw new AuthError(`authentication failed (tried: ${tried.join(', ')})`);
+	throw new AuthError(`authentication failed (tried: ${tried.join(', ')})`, { methods });
 }

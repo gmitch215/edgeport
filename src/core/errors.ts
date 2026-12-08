@@ -70,12 +70,51 @@ export class ConnectionError extends EdgeportError {}
 export class ProtocolError extends EdgeportError {}
 
 /**
+ * Options accepted by the {@link AuthError} constructor.
+ *
+ * @since 1.2.0
+ */
+export interface AuthErrorOptions extends EdgeportErrorOptions {
+	/** The authentication methods the peer still accepts (see {@link AuthError.methods}). */
+	methods?: readonly string[];
+}
+
+/**
  * Authentication was attempted and rejected by the peer (bad password, unaccepted key,
  * failed challenge response).
  *
  * @since 1.0.0
  */
-export class AuthError extends EdgeportError {}
+export class AuthError extends EdgeportError {
+	/**
+	 * The authentication methods the peer said can continue after the last rejection, when the
+	 * protocol reports them (SSH does, RFC 4252 section 5.1). A wrong password leaves `password`
+	 * in the list; a server that does not take passwords at all answers with e.g.
+	 * `['publickey']`, so a caller can tell the two apart.
+	 *
+	 * @since 1.2.0
+	 * @example
+	 * ```typescript
+	 * try {
+	 * 	await connect({ hostname: 'h', username: 'u', password: 'p' });
+	 * } catch (err) {
+	 * 	if (err instanceof AuthError && !err.methods?.includes('password')) {
+	 * 		// the server does not accept password sign-in
+	 * 	}
+	 * }
+	 * ```
+	 */
+	readonly methods?: readonly string[];
+
+	/**
+	 * @param message - What went wrong.
+	 * @param options - The protocol, cause, and the methods the peer still accepts.
+	 */
+	constructor(message: string, options: AuthErrorOptions = {}) {
+		super(message, options);
+		this.methods = options.methods;
+	}
+}
 
 /**
  * A deadline elapsed before an operation completed (connect, read, or a protocol step).
