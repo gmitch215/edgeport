@@ -139,9 +139,18 @@ export interface ExecResult {
 	lastLines(n: number): string[];
 }
 
-/** A live duplex channel (interactive shell or subsystem). */
+/**
+ * A live duplex channel (interactive shell or subsystem).
+ *
+ * Reading drives the channel's flow control (RFC 4254 section 5.2): each stream buffers up to
+ * one receive window (2 MiB) of unread data, and once one is that far behind the server is left
+ * to pause until it is read. Read both streams, or `cancel()` the one you do not need so its
+ * data is dropped instead.
+ */
 export interface SshChannelHandle extends AsyncDisposable {
+	/** The remote stdout; reading it lets the server send more. */
 	readonly stdout: ReadableStream<Uint8Array>;
+	/** The remote stderr; read or `cancel()` it, as unread stderr also holds the server back. */
 	readonly stderr: ReadableStream<Uint8Array>;
 	/**
 	 * Writes to the channel's stdin. A string is UTF-8 encoded, so callers do not build a

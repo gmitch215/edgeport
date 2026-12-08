@@ -40,6 +40,9 @@ export class SshChannel {
 
 	#stdoutCtl!: ReadableStreamDefaultController<Uint8Array>;
 	#stderrCtl!: ReadableStreamDefaultController<Uint8Array>;
+	// a stream whose reader cancelled it drops further data instead of holding the window
+	#stdoutDropped = false;
+	#stderrDropped = false;
 	#resolveExit!: (e: ChannelExit) => void;
 	#exitState: ChannelExit = { code: null, signal: null };
 	#closed = false;
@@ -60,32 +63,66 @@ export class SshChannel {
 		public remoteId: number,
 		private readonly conn: SshConnection
 	) {
-		this.stdout = new ReadableStream({ start: (c) => (this.#stdoutCtl = c) });
-		this.stderr = new ReadableStream({ start: (c) => (this.#stderrCtl = c) });
+		// each stream queues up to one window of unread bytes; past that the window is held
+		const queue: QueuingStrategy<Uint8Array> = {
+			highWaterMark: INITIAL_WINDOW,
+			size: (chunk) => chunk?.length ?? 0
+		};
+		this.stdout = new ReadableStream<Uint8Array>(
+			{
+				start: (c) => (this.#stdoutCtl = c),
+				pull: () => this.#refill().catch(() => {}),
+				cancel: () => {
+					this.#stdoutDropped = true;
+					return this.#refill().catch(() => {});
+				}
+			},
+			queue
+		);
+		this.stderr = new ReadableStream<Uint8Array>(
+			{
+				start: (c) => (this.#stderrCtl = c),
+				pull: () => this.#refill().catch(() => {}),
+				cancel: () => {
+					this.#stderrDropped = true;
+					return this.#refill().catch(() => {});
+				}
+			},
+			queue
+		);
 		this.exit = new Promise((r) => (this.#resolveExit = r));
 	}
 
 	/** @internal feeds a CHANNEL_DATA payload into stdout and tops up the receive window. */
 	async _onData(data: Uint8Array): Promise<void> {
-		if (!this.#streamsClosed) this.#stdoutCtl.enqueue(data);
-		await this.#consumeWindow(data.length);
+		if (!this.#streamsClosed && !this.#stdoutDropped) this.#stdoutCtl.enqueue(data);
+		this.recvWindow -= data.length;
+		await this.#refill();
 	}
 
 	/** @internal feeds stderr extended data. */
 	async _onExtended(code: number, data: Uint8Array): Promise<void> {
-		if (code === EXTENDED_DATA_STDERR && !this.#streamsClosed) this.#stderrCtl.enqueue(data);
-		await this.#consumeWindow(data.length);
+		if (code === EXTENDED_DATA_STDERR && !this.#streamsClosed && !this.#stderrDropped)
+			this.#stderrCtl.enqueue(data);
+		this.recvWindow -= data.length;
+		await this.#refill();
 	}
 
-	async #consumeWindow(n: number): Promise<void> {
-		this.recvWindow -= n;
-		if (this.recvWindow <= WINDOW_REFILL_THRESHOLD) {
-			const add = INITIAL_WINDOW - this.recvWindow;
-			this.recvWindow += add;
-			await this.conn._send(
-				new SshWriter().byte(Msg.CHANNEL_WINDOW_ADJUST).uint32(this.remoteId).uint32(add).bytes()
-			);
+	// tops the receive window up once half of it is used, unless a reader is a whole window
+	// behind: then the server runs out of window and waits until that reader catches up
+	async #refill(): Promise<void> {
+		if (this.recvWindow > WINDOW_REFILL_THRESHOLD) return;
+		if (!this.#streamsClosed) {
+			const behind = (c: ReadableStreamDefaultController<Uint8Array>, dropped: boolean) =>
+				!dropped && (c.desiredSize ?? 1) <= 0;
+			if (behind(this.#stdoutCtl, this.#stdoutDropped)) return;
+			if (behind(this.#stderrCtl, this.#stderrDropped)) return;
 		}
+		const add = INITIAL_WINDOW - this.recvWindow;
+		this.recvWindow += add;
+		await this.conn._send(
+			new SshWriter().byte(Msg.CHANNEL_WINDOW_ADJUST).uint32(this.remoteId).uint32(add).bytes()
+		);
 	}
 
 	/** @internal grants more send-window and wakes blocked writers. */

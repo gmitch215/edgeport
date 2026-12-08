@@ -1100,6 +1100,63 @@ describe('SshChannel close handshake (RFC 4254 5.3)', () => {
 	});
 });
 
+describe('SshChannel receive window (RFC 4254 5.2)', () => {
+	const CHUNK = 32 * 1024;
+	const data = (recipient: number) =>
+		new SshWriter().byte(Msg.CHANNEL_DATA).uint32(recipient).string(new Uint8Array(CHUNK)).bytes();
+	const stderrData = (recipient: number) =>
+		new SshWriter()
+			.byte(Msg.CHANNEL_EXTENDED_DATA)
+			.uint32(recipient)
+			.uint32(1)
+			.string(new Uint8Array(CHUNK))
+			.bytes();
+	const adjusts = (sent: Uint8Array[]) =>
+		sent.filter((p) => p[0] === Msg.CHANNEL_WINDOW_ADJUST).length;
+	const settle = async () => {
+		for (let i = 0; i < 300; i++) await tick();
+	};
+
+	it('tops the window up while the reader keeps up', async () => {
+		const t = new FakeTransport();
+		const conn = new SshConnection(t as unknown as SshTransport);
+		const { ch, localId } = await openChannel(t, conn, 300);
+		const reader = ch.stdout.getReader();
+		for (let i = 0; i < 96; i++) {
+			t.inject(data(localId));
+			await settle();
+			await reader.read();
+		}
+		expect(adjusts(t.sent)).toBe(3); // a refill each time half the window is used
+	});
+
+	it('holds the window while stdout is a window behind, and refills once it is read', async () => {
+		const t = new FakeTransport();
+		const conn = new SshConnection(t as unknown as SshTransport);
+		const { ch, localId } = await openChannel(t, conn, 301);
+		for (let i = 0; i < 96; i++) t.inject(data(localId)); // 3 MiB nobody reads
+		await settle();
+		expect(adjusts(t.sent)).toBe(1); // only the refill while less than a window was queued
+
+		const reader = ch.stdout.getReader();
+		for (let i = 0; i < 96; i++) await reader.read();
+		void reader.read(); // caught up and waiting for more
+		await settle();
+		await settle();
+		expect(adjusts(t.sent)).toBe(2);
+	});
+
+	it('does not hold the window for a cancelled stream', async () => {
+		const t = new FakeTransport();
+		const conn = new SshConnection(t as unknown as SshTransport);
+		const { ch, localId } = await openChannel(t, conn, 302);
+		await ch.stderr.cancel();
+		for (let i = 0; i < 96; i++) t.inject(stderrData(localId));
+		await settle();
+		expect(adjusts(t.sent)).toBe(3);
+	});
+});
+
 describe('ssh key fingerprint', () => {
 	it('formats the OpenSSH SHA256 fingerprint of a key blob (KAT)', async () => {
 		// SHA-256("abc") base64 (standard alphabet, unpadded) is a fixed, ssh-keygen-compatible vector
