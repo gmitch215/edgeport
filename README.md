@@ -56,7 +56,8 @@ the runtime does not provide. edgeport is:
 
 ## Features
 
-- **SSH** transport, auth, and connection layers: `exec`, interactive `shell`, subsystems.
+- **SSH** transport, auth, and connection layers: `exec`, interactive `shell` with an optional
+  pseudo-terminal, subsystems.
 - **SFTP** v3 over SSH: read/write/list/stat/rename/remove, plus streaming.
 - **SMTP** send with STARTTLS / implicit TLS and AUTH PLAIN/LOGIN.
 - **IMAP** and **POP3** read access with STARTTLS / implicit TLS.
@@ -158,6 +159,58 @@ await shell.write('echo hi\n');
 const reader = shell.stdout.getReader();
 const { value } = await reader.read();
 console.log(toUtf8(value!));
+```
+
+### Pseudo-Terminal (Browser Terminals)
+
+A plain `shell()` gets no terminal: the remote shell reads stdin as a pipe and prints no prompt.
+Pass `pty` to request a pseudo-terminal first (RFC 4254 `pty-req`), which gives prompts, echo,
+line editing, job control, and full-screen programs such as `top` or `vim`. Call `resize` when
+the terminal changes size (`window-change`).
+
+This Worker bridges a browser terminal such as xterm.js over a WebSocket: keystrokes arrive as
+binary frames and size changes as JSON text frames.
+
+```typescript
+import { connect } from 'edgeport/ssh';
+
+export default {
+	async fetch(request: Request, env: Env): Promise<Response> {
+		const { 0: client, 1: server } = new WebSocketPair();
+		server.accept();
+		const ssh = await connect({
+			hostname: 'host',
+			username: 'user',
+			privateKey: { pem: env.SSH_KEY }
+		});
+		const shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
+
+		server.addEventListener('message', ({ data }) => {
+			if (typeof data === 'string') {
+				const { cols, rows } = JSON.parse(data);
+				void shell.resize(cols, rows);
+			} else void shell.write(new Uint8Array(data));
+		});
+		server.addEventListener('close', () => void ssh.close());
+		void (async () => {
+			for await (const chunk of shell.stdout) server.send(chunk);
+			server.close();
+		})();
+		return new Response(null, { status: 101, webSocket: client });
+	}
+};
+```
+
+`pty: true` uses the defaults. Otherwise pass any of `term` (default `xterm-256color`), `cols`
+and `rows` (default 80x24), `width` and `height` in pixels (default 0, unspecified), and
+`modes`, the RFC 4254 terminal modes by name (`TerminalMode` lists them); modes left out keep the
+server's defaults. `execStream` takes the same option to run one command on a terminal, like
+`ssh -t`. On a terminal, stderr arrives on `stdout`.
+
+```typescript
+await using top = await ssh.execStream('top', {
+	pty: { term: 'xterm', cols: 120, rows: 40, modes: { IUTF8: 1 } }
+});
 ```
 
 ### Keyboard-Interactive and Host-Key Pinning

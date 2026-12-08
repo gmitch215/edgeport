@@ -21,9 +21,9 @@ import {
 	parseKexInit
 } from '../../src/kex';
 import { sudo, sudoExec } from '../../src/ssh';
-import { SshConnection, type ChannelExit } from '../../src/ssh/connection';
+import { SshConnection, type ChannelExit, type SshTerminalModes } from '../../src/ssh/connection';
 import * as sshIndex from '../../src/ssh/index';
-import { Session, type SshChannelHandle, type SshSession } from '../../src/ssh/index';
+import { Session, type SshSession, type SshTerminalHandle } from '../../src/ssh/index';
 import { assertSafeDeletePath, shellQuote } from '../../src/ssh/shell-quote';
 import { SshTransport } from '../../src/ssh/transport/transport';
 import { SshReader, SshWriter, toMpintBody } from '../../src/wire';
@@ -558,7 +558,7 @@ function stubChannel(opts: {
 	stdout?: Uint8Array;
 	stderr?: Uint8Array;
 	exit?: ChannelExit;
-}): SshChannelHandle & { writes: Uint8Array[]; eofCalled: boolean; closeCalled: boolean } {
+}): SshTerminalHandle & { writes: Uint8Array[]; eofCalled: boolean; closeCalled: boolean } {
 	const writes: Uint8Array[] = [];
 	const oneChunk = (data?: Uint8Array) =>
 		new ReadableStream<Uint8Array>({
@@ -580,6 +580,7 @@ function stubChannel(opts: {
 		async eof() {
 			handle.eofCalled = true;
 		},
+		async resize() {},
 		async close() {
 			handle.closeCalled = true;
 		},
@@ -1097,6 +1098,179 @@ describe('SshChannel close handshake (RFC 4254 5.3)', () => {
 		}
 		// 5 channels, one close each - never a duplicate that would drop the connection
 		expect(countCloses(t.sent)).toBe(5);
+	});
+});
+
+// a client CHANNEL_REQUEST: header fields plus a reader positioned at the type-specific data
+function parseRequest(p: Uint8Array) {
+	const r = new SshReader(p);
+	r.byte();
+	return { recipient: r.uint32(), type: r.stringUtf8(), wantReply: r.boolean(), r };
+}
+
+const requestsIn = (sent: Uint8Array[]) =>
+	sent.filter((p) => p[0] === Msg.CHANNEL_REQUEST).map(parseRequest);
+
+// a FakeTransport that answers like a server: confirms every CHANNEL_OPEN (remote id = local id
+// + 1000) and replies to each want_reply request with SUCCESS, or FAILURE for `reject`ed types
+function answeringTransport(reject: string[] = []): FakeTransport {
+	const t = new FakeTransport();
+	const answer = (p: Uint8Array) => {
+		t.sent.push(p);
+		if (p[0] === Msg.CHANNEL_OPEN) {
+			const local = localIdOf(p);
+			t.inject(channelOpenConfirmation(local, local + 1000));
+		} else if (p[0] === Msg.CHANNEL_REQUEST) {
+			const req = parseRequest(p);
+			if (!req.wantReply) return Promise.resolve();
+			const type = reject.includes(req.type) ? Msg.CHANNEL_FAILURE : Msg.CHANNEL_SUCCESS;
+			t.inject(
+				new SshWriter()
+					.byte(type)
+					.uint32(req.recipient - 1000)
+					.bytes()
+			);
+		}
+		return Promise.resolve();
+	};
+	t.send = answer;
+	t.sendData = answer;
+	return t;
+}
+
+const sessionOver = (t: FakeTransport) =>
+	new Session(new SshConnection(t as unknown as SshTransport));
+
+describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
+	it('shell() with no options sends only the shell request (no pty)', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell();
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['shell']);
+	});
+
+	it('pty: false requests no pty', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({ pty: false });
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['shell']);
+	});
+
+	it('pty: true sends pty-req with the defaults before shell, wanting a reply', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({ pty: true });
+		const [pty, shell] = requestsIn(t.sent);
+		expect(pty!.type).toBe('pty-req');
+		expect(pty!.wantReply).toBe(true);
+		expect(pty!.recipient).toBe(1000);
+		expect(pty!.r.stringUtf8()).toBe('xterm-256color');
+		expect([pty!.r.uint32(), pty!.r.uint32(), pty!.r.uint32(), pty!.r.uint32()]).toEqual([
+			80, 24, 0, 0
+		]);
+		expect(toHex(pty!.r.string())).toBe('00'); // no modes: just TTY_OP_END
+		expect(pty!.r.remaining).toBe(0);
+		expect(shell!.type).toBe('shell');
+	});
+
+	it('encodes custom term, size, pixels, and modes (opcode order, uint32 args)', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({
+			pty: {
+				term: 'vt100',
+				cols: 132,
+				rows: 43,
+				width: 1056,
+				height: 688,
+				modes: { ECHO: 0, IUTF8: 1, TTY_OP_OSPEED: 38400 }
+			}
+		});
+		const pty = requestsIn(t.sent)[0]!;
+		expect(pty.r.stringUtf8()).toBe('vt100');
+		expect([pty.r.uint32(), pty.r.uint32(), pty.r.uint32(), pty.r.uint32()]).toEqual([
+			132, 43, 1056, 688
+		]);
+		// IUTF8(42)=1, ECHO(53)=0, TTY_OP_OSPEED(129)=38400, TTY_OP_END
+		expect(toHex(pty.r.string())).toBe('2a00000001' + '3500000000' + '8100009600' + '00');
+	});
+
+	it('fills unset pty fields with the defaults', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({ pty: { cols: 100 } });
+		const pty = requestsIn(t.sent)[0]!;
+		expect(pty.r.stringUtf8()).toBe('xterm-256color');
+		expect([pty.r.uint32(), pty.r.uint32()]).toEqual([100, 24]);
+	});
+
+	it('execStream sends pty-req before exec when pty is set, and only exec otherwise', async () => {
+		const t = answeringTransport();
+		const s = sessionOver(t);
+		await s.execStream('top', { pty: { rows: 50 } });
+		await s.execStream('cat');
+		const reqs = requestsIn(t.sent);
+		expect(reqs.map((q) => q.type)).toEqual(['pty-req', 'exec', 'exec']);
+		expect(reqs[1]!.r.stringUtf8()).toBe('top');
+		expect(reqs[2]!.r.stringUtf8()).toBe('cat');
+	});
+
+	it('a rejected pty-req throws ProtocolError and never starts the shell', async () => {
+		const t = answeringTransport(['pty-req']);
+		await expect(sessionOver(t).shell({ pty: true })).rejects.toBeInstanceOf(ProtocolError);
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req']);
+	});
+
+	it('resize sends window-change without wanting a reply', async () => {
+		const t = answeringTransport();
+		const sh = await sessionOver(t).shell({ pty: true });
+		await sh.resize(120, 40, 960, 640);
+		await sh.resize(100, 30);
+		const [, , first, second] = requestsIn(t.sent);
+		expect(first!.type).toBe('window-change');
+		expect(first!.wantReply).toBe(false);
+		expect(first!.recipient).toBe(1000);
+		const size = (q: typeof first) => [q!.r.uint32(), q!.r.uint32(), q!.r.uint32(), q!.r.uint32()];
+		expect(size(first)).toEqual([120, 40, 960, 640]);
+		expect(first!.r.remaining).toBe(0);
+		expect(size(second)).toEqual([100, 30, 0, 0]); // pixels default to 0
+	});
+
+	it('resize sends nothing once the channel is closing or closed', async () => {
+		const t = answeringTransport();
+		const sh = await sessionOver(t).shell({ pty: true });
+		await sh.close();
+		await sh.resize(100, 30);
+		t.inject(channelClosePacket(0));
+		await sh.exit;
+		await sh.resize(90, 20);
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req', 'shell']);
+	});
+
+	it.each([
+		['cols', { cols: -1 }],
+		['rows', { rows: 1.5 }],
+		['width', { width: Number.NaN }],
+		['height', { height: 2 ** 32 }]
+	])('rejects an out-of-range %s before sending anything', async (name, pty) => {
+		const t = answeringTransport();
+		await expect(sessionOver(t).shell({ pty })).rejects.toThrow(
+			new RegExp(`${name} must be an integer`)
+		);
+		expect(requestsIn(t.sent)).toEqual([]);
+	});
+
+	it('rejects an unknown terminal mode or an out-of-range mode value', async () => {
+		const t = answeringTransport();
+		const s = sessionOver(t);
+		await expect(
+			s.shell({ pty: { modes: { NOPE: 1 } as unknown as SshTerminalModes } })
+		).rejects.toThrow(/unknown terminal mode NOPE/);
+		await expect(s.shell({ pty: { modes: { ECHO: -1 } } })).rejects.toBeInstanceOf(ProtocolError);
+		expect(requestsIn(t.sent)).toEqual([]);
+	});
+
+	it('resize rejects an out-of-range size', async () => {
+		const t = answeringTransport();
+		const sh = await sessionOver(t).shell({ pty: true });
+		await expect(sh.resize(80, -24)).rejects.toThrow(/rows must be an integer/);
+		await expect(sh.resize(80, 24, 0.5)).rejects.toBeInstanceOf(ProtocolError);
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req', 'shell']);
 	});
 });
 

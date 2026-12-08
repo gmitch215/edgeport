@@ -33,12 +33,13 @@ import { connect as coreConnect } from '../core/socket.js';
 import { concatBytes } from '../crypto/primitives.js';
 import type { AlgorithmPrefs } from '../kex/kexinit.js';
 import { toBase64 } from '../util/index.js';
-import { SshConnection, type ChannelExit } from './connection.js';
+import { SshConnection, type ChannelExit, type SshPtyOptions } from './connection.js';
 import { assertSafeDeletePath, shellQuote } from './shell-quote.js';
 import { SshTransport, type HostKeyVerifier } from './transport/transport.js';
 
 export type { KeyboardPrompt } from '../auth/index.js';
-export type { ChannelExit } from './connection.js';
+export { TerminalMode } from '../constants.js';
+export type { ChannelExit, SshPtyOptions, SshTerminalModes } from './connection.js';
 export type { HostKeyVerifier } from './transport/transport.js';
 
 /** Per-connection algorithm preference overrides. */
@@ -141,7 +142,9 @@ export interface ExecResult {
 
 /** A live duplex channel (interactive shell or subsystem). */
 export interface SshChannelHandle extends AsyncDisposable {
+	/** Bytes the remote side writes to stdout (and stderr too, on a pseudo-terminal). */
 	readonly stdout: ReadableStream<Uint8Array>;
+	/** Bytes the remote side writes to stderr. */
 	readonly stderr: ReadableStream<Uint8Array>;
 	/**
 	 * Writes to the channel's stdin. A string is UTF-8 encoded, so callers do not build a
@@ -150,17 +153,73 @@ export interface SshChannelHandle extends AsyncDisposable {
 	 * @param data - The stdin data (string or bytes).
 	 */
 	write(data: Uint8Array | string): Promise<void>;
+	/** Signals end of input (closes the remote stdin). */
 	eof(): Promise<void>;
+	/** Resolves when the channel closes, with the exit status if the server sent one. */
 	readonly exit: Promise<ChannelExit>;
+	/** Closes the channel. */
 	close(): Promise<void>;
+}
+
+/**
+ * The channel handle {@link SshSession.shell} and {@link SshSession.execStream} return: a
+ * {@link SshChannelHandle} that can also report terminal size changes when it carries a
+ * pseudo-terminal.
+ *
+ * @since 1.2.0
+ */
+export interface SshTerminalHandle extends SshChannelHandle {
+	/**
+	 * Tells the server the terminal changed size (an RFC 4254 section 6.7 `window-change`), so
+	 * the remote pty is resized and its programs receive `SIGWINCH`. It only has an effect on a
+	 * channel opened with a `pty`; servers ignore it otherwise. No reply is awaited, and nothing
+	 * is sent once the channel is closing.
+	 *
+	 * @param cols - Width in character columns.
+	 * @param rows - Height in rows.
+	 * @param width - Width in pixels (default 0, which leaves it unspecified).
+	 * @param height - Height in pixels (default 0, which leaves it unspecified).
+	 * @returns Nothing once the request is sent.
+	 * @throws {ProtocolError} If a size is not an integer from 0 to 4294967295.
+	 * @since 1.2.0
+	 * @example
+	 * ```typescript
+	 * await using shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
+	 * await shell.resize(120, 40); // e.g. from xterm.js onResize
+	 * ```
+	 */
+	resize(cols: number, rows: number, width?: number, height?: number): Promise<void>;
 }
 
 /** A stateful SSH session. */
 export interface SshSession extends AsyncDisposable {
 	/** Runs a command and resolves with its captured output and exit code. */
 	exec(command: string): Promise<ExecResult>;
-	/** Opens an interactive shell channel. */
-	shell(): Promise<SshChannelHandle>;
+	/**
+	 * Opens an interactive shell channel.
+	 *
+	 * By default no terminal is requested, so the shell reads plain stdin and prints no prompt.
+	 * Pass `pty` to request a pseudo-terminal first (an RFC 4254 section 6.2 `pty-req`), which
+	 * gives prompts, echo, line editing, job control, and full-screen programs - what a browser
+	 * terminal such as xterm.js drives. Report later size changes with
+	 * {@link SshTerminalHandle.resize}.
+	 *
+	 * @param opts - `pty` (since 1.2.0) requests a pseudo-terminal: `true` for the
+	 *   {@link SshPtyOptions} defaults (`xterm-256color`, 80x24), or the settings to use.
+	 * @returns The live channel handle.
+	 * @throws {ConnectionError} If the channel cannot be opened.
+	 * @throws {ProtocolError} If the server rejects the pty or shell request, or a pty setting is
+	 *   out of range.
+	 * @since 1.0.0
+	 * @example
+	 * ```typescript
+	 * await using ssh = await connect({ hostname: 'h', username: 'u', password: 'p' });
+	 * await using shell = await ssh.shell({ pty: { term: 'xterm-256color', cols: 120, rows: 40 } });
+	 * await shell.write('top\n');
+	 * await shell.resize(160, 50); // the terminal grew
+	 * ```
+	 */
+	shell(opts?: { pty?: boolean | SshPtyOptions }): Promise<SshTerminalHandle>;
 	/**
 	 * Runs a command on a fresh session channel and returns the live duplex handle without
 	 * waiting for it to finish, so you can stream `write()` to its stdin, read `stdout`/
@@ -168,10 +227,15 @@ export interface SshSession extends AsyncDisposable {
 	 * with the command (feed it stdin, react to partial output) rather than just collect a
 	 * final result - {@link exec} is the collect-to-completion shortcut over this.
 	 *
+	 * Pass `pty` to run the command on a pseudo-terminal, like `ssh -t host command`; the
+	 * terminal then merges stderr into stdout.
+	 *
 	 * @param command - The command line to run (interpreted by the remote login shell).
+	 * @param opts - `pty` (since 1.2.0) requests a pseudo-terminal first, as for {@link shell}.
 	 * @returns The live channel handle.
 	 * @throws {ConnectionError} If the channel cannot be opened.
-	 * @throws {ProtocolError} If the server rejects the exec request.
+	 * @throws {ProtocolError} If the server rejects the pty or exec request, or a pty setting is
+	 *   out of range.
 	 * @since 1.0.2
 	 * @example
 	 * ```typescript
@@ -185,7 +249,7 @@ export interface SshSession extends AsyncDisposable {
 	 * await ch.exit;
 	 * ```
 	 */
-	execStream(command: string): Promise<SshChannelHandle>;
+	execStream(command: string, opts?: { pty?: boolean | SshPtyOptions }): Promise<SshTerminalHandle>;
 	/** Opens a subsystem channel (e.g. `sftp`). */
 	subsystem(name: string): Promise<SshChannelHandle>;
 	/**
@@ -495,14 +559,19 @@ export class Session implements SshSession {
 		return _makeExecResult(stdout, stderr, code ?? 0);
 	}
 
-	async shell(): Promise<SshChannelHandle> {
+	async shell(opts?: { pty?: boolean | SshPtyOptions }): Promise<SshTerminalHandle> {
 		const ch = await this.conn.openSession();
+		if (opts?.pty) await ch.pty(opts.pty === true ? {} : opts.pty);
 		await ch.shell();
 		return ch;
 	}
 
-	async execStream(command: string): Promise<SshChannelHandle> {
+	async execStream(
+		command: string,
+		opts?: { pty?: boolean | SshPtyOptions }
+	): Promise<SshTerminalHandle> {
 		const ch = await this.conn.openSession();
+		if (opts?.pty) await ch.pty(opts.pty === true ? {} : opts.pty);
 		await ch.exec(command);
 		return ch;
 	}

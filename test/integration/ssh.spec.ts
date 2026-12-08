@@ -262,3 +262,83 @@ describe('command helpers', () => {
 		expect(await ssh.which('definitely-not-a-real-binary-xyz')).toBeNull();
 	});
 });
+
+// CSI and OSC terminal sequences (bracketed paste, cursor queries, window titles)
+const TERMINAL_ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+
+// reads a channel's stdout as text with terminal escapes dropped and resolves the first match
+// of `re`; each call continues after the previous match
+function terminalReader(stdout: ReadableStream<Uint8Array>) {
+	const reader = stdout.getReader();
+	const decoder = new TextDecoder();
+	let text = '';
+	return async (re: RegExp): Promise<RegExpMatchArray> => {
+		for (;;) {
+			// strip the whole buffer so a sequence split across chunks is still removed
+			const clean = text.replace(TERMINAL_ESCAPES, '');
+			const m = clean.match(re);
+			if (m) {
+				text = clean.slice(m.index! + m[0].length);
+				return m;
+			}
+			const { value, done } = await reader.read();
+			if (done) throw new Error(`stdout ended before ${re}: ${JSON.stringify(clean)}`);
+			text += decoder.decode(value, { stream: true });
+		}
+	};
+}
+
+// pty-req (RFC 4254 6.2) + window-change (6.7), the pair a browser terminal (xterm.js) drives
+const ptyTargets = [
+	['openssh', base],
+	['dropbear', { ...base, port: 2223 }]
+] as const;
+
+describe('pseudo-terminal', () => {
+	for (const [server, target] of ptyTargets) {
+		it(`${server}: a pty shell prompts, reports its size and TERM, and follows a resize`, async () => {
+			await using ssh = await connect(target);
+			await using sh = await ssh.shell({ pty: { cols: 100, rows: 30 } });
+			const read = terminalReader(sh.stdout);
+			await read(/[$#%>] $/); // an interactive shell prints a prompt only on a tty
+
+			await sh.write('echo "size=$(stty size) term=$TERM"\n');
+			const before = await read(/size=(\d+) (\d+) term=(\S+)/);
+			expect([before[1], before[2], before[3]]).toEqual(['30', '100', 'xterm-256color']);
+
+			await sh.resize(132, 50);
+			await sh.write('echo "size=$(stty size)"\n');
+			const after = await read(/size=(\d+) (\d+)/);
+			expect([after[1], after[2]]).toEqual(['50', '132']);
+
+			await sh.write('exit\n');
+			await sh.exit;
+		});
+
+		it(`${server}: a resize after the shell exits leaves the session usable`, async () => {
+			await using ssh = await connect(target);
+			const sh = await ssh.shell({ pty: true });
+			await sh.write('exit\n');
+			await sh.exit;
+			await sh.resize(100, 30); // a request on the freed channel would make OpenSSH disconnect
+			expect((await ssh.exec('echo still-alive')).stdoutText).toContain('still-alive');
+		});
+
+		it(`${server}: execStream runs a command on a pty, like ssh -t`, async () => {
+			await using ssh = await connect(target);
+			await using ch = await ssh.execStream('tty && stty size', { pty: { cols: 90, rows: 20 } });
+			const out = dec(await collect(ch.stdout));
+			expect(out).toMatch(/\/dev\/\S+/);
+			expect(out).toContain('20 90');
+			expect((await ch.exit).code).toBe(0);
+		});
+
+		it(`${server}: a shell without pty options still gets no terminal`, async () => {
+			await using ssh = await connect(target);
+			await using sh = await ssh.shell();
+			await sh.write('tty\n');
+			await sh.eof();
+			expect(dec(await collect(sh.stdout))).toContain('not a tty');
+		});
+	}
+});
