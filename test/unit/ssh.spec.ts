@@ -1162,3 +1162,168 @@ describe('ExecResult line helpers', () => {
 		expect(r.lines()).toEqual(['x', 'y']);
 	});
 });
+
+describe('SshChannel receive window (RFC 4254 5.2)', () => {
+	const WINDOW = 2 * 1024 * 1024;
+	const CHUNK = 32 * 1024;
+	const chunkOn = (stream: 'stdout' | 'stderr', recipient: number) =>
+		stream === 'stdout'
+			? new SshWriter()
+					.byte(Msg.CHANNEL_DATA)
+					.uint32(recipient)
+					.string(new Uint8Array(CHUNK))
+					.bytes()
+			: new SshWriter()
+					.byte(Msg.CHANNEL_EXTENDED_DATA)
+					.uint32(recipient)
+					.uint32(1)
+					.string(new Uint8Array(CHUNK))
+					.bytes();
+	const settle = async () => {
+		for (let i = 0; i < 50; i++) await tick();
+	};
+	// the credit the client granted with CHANNEL_WINDOW_ADJUST, beyond the initial window
+	const grantedIn = (sent: Uint8Array[]) =>
+		sent
+			.filter((p) => p[0] === Msg.CHANNEL_WINDOW_ADJUST)
+			.reduce((n, p) => {
+				const r = new SshReader(p);
+				r.byte();
+				r.uint32();
+				return n + r.uint32();
+			}, 0);
+	// reads `n` chunks, or every chunk left when `n` is omitted, and returns the bytes read
+	const readOff = async (reader: ReadableStreamDefaultReader<Uint8Array>, n = Infinity) => {
+		let bytes = 0;
+		for (let i = 0; i < n; i++) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			bytes += value.length;
+		}
+		return bytes;
+	};
+
+	// a channel with a server that honours the window: `send` writes 32 KiB chunks on a stream
+	// while the server has credit, up to `max`, and returns how many it wrote
+	async function serve(remoteId: number) {
+		const t = new FakeTransport();
+		const conn = new SshConnection(t as unknown as SshTransport);
+		const { ch, localId } = await openChannel(t, conn, remoteId);
+		let written = 0;
+		const credit = () => WINDOW + grantedIn(t.sent) - written;
+		const send = async (stream: 'stdout' | 'stderr', max: number) => {
+			let n = 0;
+			while (n < max && credit() >= CHUNK) {
+				t.inject(chunkOn(stream, localId));
+				written += CHUNK;
+				n++;
+				await settle();
+			}
+			return n;
+		};
+		return { t, ch, localId, send, granted: () => grantedIn(t.sent) };
+	}
+
+	it('keeps the server sending while the reader keeps up', async () => {
+		const { ch, send, granted } = await serve(300);
+		const reader = ch.stdout.getReader();
+		let read = 0;
+		for (let i = 0; i < 200; i++) {
+			expect(await send('stdout', 1)).toBe(1);
+			read += await readOff(reader, 1);
+			expect(granted()).toBeLessThanOrEqual(read);
+		}
+		expect(granted()).toBeGreaterThanOrEqual(read - WINDOW);
+	});
+
+	it('pauses the server once a window of stdout is unread', async () => {
+		const { send, granted } = await serve(301);
+		expect(await send('stdout', 1000)).toBe(WINDOW / CHUNK);
+		expect(granted()).toBe(0);
+	});
+
+	it('counts unread stdout and stderr together', async () => {
+		const { send, granted } = await serve(302);
+		expect(await send('stdout', 40)).toBe(40);
+		expect(await send('stderr', 1000)).toBe(WINDOW / CHUNK - 40);
+		expect(await send('stdout', 1000)).toBe(0);
+		expect(granted()).toBe(0);
+	});
+
+	it('grants a window again once the reader catches up', async () => {
+		const { ch, send, granted } = await serve(303);
+		await send('stdout', 1000);
+		const reader = ch.stdout.getReader();
+		expect(await readOff(reader, WINDOW / CHUNK)).toBe(WINDOW);
+		void reader.read(); // caught up and waiting for more
+		await settle();
+		expect(granted()).toBe(WINDOW);
+		expect(await send('stdout', 1000)).toBe(WINDOW / CHUNK);
+	});
+
+	it('holds stdout back until an unread stderr is read', async () => {
+		const { ch, send, granted } = await serve(304);
+		expect(await send('stderr', 1000)).toBe(WINDOW / CHUNK);
+		expect(await send('stdout', 1)).toBe(0);
+
+		const errors = ch.stderr.getReader();
+		expect(await readOff(errors, WINDOW / CHUNK)).toBe(WINDOW);
+		void errors.read();
+		await settle();
+		expect(granted()).toBe(WINDOW);
+		expect(await send('stdout', 1)).toBe(1);
+	});
+
+	it.each(['stdout', 'stderr'] as const)(
+		'does not hold the window for a cancelled %s',
+		async (stream) => {
+			const { ch, send, granted } = await serve(305);
+			await ch[stream].cancel();
+			expect(await send(stream, 200)).toBe(200); // dropped, so the server never waits
+			expect(granted()).toBeGreaterThan(0);
+		}
+	);
+
+	it('releases the backlog of a stream cancelled while the server waits', async () => {
+		const { ch, send, granted } = await serve(306);
+		await send('stdout', 16);
+		expect(await send('stderr', 1000)).toBe(WINDOW / CHUNK - 16);
+		await ch.stderr.cancel();
+		await settle();
+		expect(granted()).toBe(WINDOW - 16 * CHUNK); // only the unread stdout still counts
+		expect(await send('stdout', 1000)).toBe(WINDOW / CHUNK - 16);
+	});
+
+	it('sends no adjustment once the server has sent EOF', async () => {
+		const { t, ch, localId, send } = await serve(307);
+		await send('stdout', 1000);
+		t.inject(new SshWriter().byte(Msg.CHANNEL_EOF).uint32(localId).bytes());
+		await settle();
+		const reader = ch.stdout.getReader();
+		expect(await readOff(reader)).toBe(WINDOW); // queued data is still delivered
+		await ch.stderr.cancel();
+		await settle();
+		expect(t.sent.filter((p) => p[0] === Msg.CHANNEL_WINDOW_ADJUST)).toEqual([]);
+	});
+
+	it('sends no adjustment after either side closes the channel', async () => {
+		const ours = await serve(308);
+		await ours.send('stdout', 1000);
+		await ours.ch.close();
+		const reader = ours.ch.stdout.getReader();
+		await readOff(reader, WINDOW / CHUNK);
+		void reader.read();
+		await ours.ch.stderr.cancel();
+		await settle();
+		expect(ours.granted()).toBe(0);
+
+		const theirs = await serve(309);
+		await theirs.send('stdout', 1000);
+		theirs.t.inject(channelClosePacket(theirs.localId));
+		await settle();
+		await theirs.ch.stdout.cancel();
+		await theirs.ch.stderr.cancel();
+		await settle();
+		expect(theirs.granted()).toBe(0);
+	});
+});
