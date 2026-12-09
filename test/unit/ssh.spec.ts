@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authenticate, type PacketTransport } from '../../src/auth';
 import { Msg } from '../../src/constants';
 import { AuthError, ConnectionError, ProtocolError } from '../../src/core/errors';
@@ -1047,6 +1047,150 @@ async function openChannel(t: FakeTransport, conn: SshConnection, remoteId: numb
 	t.inject(channelOpenConfirmation(localIdOf(open), remoteId));
 	return { ch: await openP, localId: localIdOf(open) };
 }
+
+describe('SSH keepalive (OpenSSH ServerAliveInterval)', () => {
+	// a transport whose read only ends when it is closed, like a server that went silent;
+	// `failing` makes its sends and its close reject as well
+	class SilentTransport extends FakeTransport {
+		closes = 0;
+		#end?: (err: unknown) => void;
+		constructor(private readonly failing = false) {
+			super();
+		}
+		override read(): Promise<Uint8Array> {
+			return new Promise((_, reject) => (this.#end = reject));
+		}
+		override sendData(payload: Uint8Array): Promise<void> {
+			if (!this.failing) return super.sendData(payload);
+			this.sent.push(payload);
+			return Promise.reject(new ConnectionError('gone'));
+		}
+		override close(): Promise<void> {
+			this.closes++;
+			this.#end?.(new ConnectionError('closed'));
+			return this.failing ? Promise.reject(new ConnectionError('gone')) : Promise.resolve();
+		}
+	}
+	const keepalives = (sent: Uint8Array[]) => sent.filter((p) => p[0] === Msg.GLOBAL_REQUEST);
+	const over = (t: FakeTransport) => new SshConnection(t as unknown as SshTransport);
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('sends keepalive@openssh.com with want-reply once per interval', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		conn._keepAlive(1000, 3);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(keepalives(t.sent)).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		const [request] = keepalives(t.sent);
+		const r = new SshReader(request!);
+		r.byte();
+		expect(r.stringUtf8()).toBe('keepalive@openssh.com');
+		expect(r.boolean()).toBe(true);
+		expect(r.remaining).toBe(0);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(keepalives(t.sent)).toHaveLength(2);
+		await conn.close();
+	});
+
+	it('closes the connection after countMax unanswered requests, then stops', async () => {
+		const t = new SilentTransport();
+		over(t)._keepAlive(1000, 2);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(keepalives(t.sent)).toHaveLength(2);
+		expect(t.closes).toBe(0);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(t.closes).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(keepalives(t.sent)).toHaveLength(2);
+	});
+
+	it('stays connected while the server answers, success or failure', async () => {
+		const t = new FakeTransport();
+		const close = vi.spyOn(t, 'close');
+		const conn = over(t);
+		conn._keepAlive(1000, 2);
+		for (let i = 0; i < 10; i++) {
+			await vi.advanceTimersByTimeAsync(1000);
+			t.inject(new SshWriter().byte(i % 2 ? Msg.REQUEST_SUCCESS : Msg.REQUEST_FAILURE).bytes());
+			await vi.advanceTimersByTimeAsync(0);
+		}
+		expect(keepalives(t.sent)).toHaveLength(10);
+		expect(close).not.toHaveBeenCalled();
+		await conn.close();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('stops when the connection is closed or ends', async () => {
+		const closed = new FakeTransport();
+		const conn = over(closed);
+		conn._keepAlive(1000, 3);
+		await conn.close();
+		expect(vi.getTimerCount()).toBe(0);
+
+		const ended = new SilentTransport();
+		over(ended)._keepAlive(1000, 3);
+		await vi.advanceTimersByTimeAsync(1000);
+		await ended.close(); // the server went away: the pump fails
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(keepalives(closed.sent)).toHaveLength(0);
+		expect(keepalives(ended.sent)).toHaveLength(1);
+	});
+
+	it('starts no timer for an interval of 0', () => {
+		over(new FakeTransport())._keepAlive(0, 3);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('ignores a keepalive that cannot be sent and a close that fails', async () => {
+		const t = new SilentTransport(true);
+		over(t)._keepAlive(1000, 1);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(keepalives(t.sent)).toHaveLength(1);
+		expect(t.closes).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
+describe('SSH keepalive options', () => {
+	// port 70000 is refused before any socket opens, so a ConnectionError means the options passed
+	const target = { hostname: '127.0.0.1', port: 70000, username: 'u', password: 'p' };
+
+	it.each([
+		['keepaliveIntervalMs', -1],
+		['keepaliveIntervalMs', 1.5],
+		['keepaliveIntervalMs', Number.NaN],
+		['keepaliveIntervalMs', Number.POSITIVE_INFINITY],
+		['keepaliveIntervalMs', 2 ** 31],
+		['keepaliveCountMax', 0],
+		['keepaliveCountMax', -1],
+		['keepaliveCountMax', 1.5],
+		['keepaliveCountMax', Number.NaN],
+		['keepaliveCountMax', Number.POSITIVE_INFINITY]
+	])('rejects %s = %s before connecting', async (name, value) => {
+		const err = await sshIndex.connect({ ...target, [name]: value }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(ProtocolError);
+		expect((err as ProtocolError).message).toMatch(new RegExp(`^${name} must be`));
+	});
+
+	it.each([{}, { keepaliveIntervalMs: 0 }, { keepaliveIntervalMs: 30_000, keepaliveCountMax: 1 }])(
+		'accepts %o and goes on to connect',
+		async (keepalive) => {
+			await expect(sshIndex.connect({ ...target, ...keepalive })).rejects.toBeInstanceOf(
+				ConnectionError
+			);
+		}
+	);
+});
 
 describe('SshChannel close handshake (RFC 4254 5.3)', () => {
 	// the reported reuse bug: a client-initiated close that then echoed a SECOND CHANNEL_CLOSE

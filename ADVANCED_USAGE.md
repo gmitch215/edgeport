@@ -354,6 +354,42 @@ await nc.publishJson('events.created', { id: 1 }); // acked + persisted by the s
 
 **Use case:** at-least-once pipelines that must survive disconnects without losing messages.
 
+## Long-Lived SSH in a Durable Object
+
+An SSH session opened in a Worker lasts as long as the request that opened it. To keep one open
+for longer, such as a browser terminal that survives a page reload, hold it in a Durable Object
+and turn on keepalive:
+
+```typescript
+// inside a Durable Object
+this.ssh = await connect({
+	hostname: this.env.BOX,
+	username: 'deploy',
+	privateKey: { pem: this.env.SSH_KEY },
+	keepaliveIntervalMs: 30_000, // one keepalive@openssh.com every 30 s
+	keepaliveCountMax: 3 // closed once 3 in a row go unanswered
+});
+```
+
+**Why the object stays in memory.** A Durable Object with nothing to do is evicted after 70-140
+seconds. An open outbound socket postpones that, but each I/O operation only does so for up to 15
+minutes from when it starts, so an idle SSH session is dropped about 15 minutes after its last
+traffic. Every keepalive is new traffic, so with an interval well under 15 minutes the object, and
+the session with it, stays in memory until you close it or the server stops answering (see the
+[Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)).
+
+**What it costs.** A Durable Object is billed for duration, the wall-clock time it spends in
+memory on its full 128 MB allocation, whenever it is running or idle but unable to hibernate, and
+an open socket keeps it from hibernating. So the object is billed for as long as the session is
+open, and keepalive turns "at most about 15 idle minutes" into "until you close it": one object
+held all day is 0.125 GB x 86,400 s = 10,800 GB-s (see
+[Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)).
+Close sessions nobody is using, for example after a few idle minutes, instead of keeping them
+open indefinitely.
+
+Outside a Durable Object, keepalive still notices a server that has gone away and keeps NAT and
+firewall state alive, for the cost of a few bytes per interval.
+
 ## Device Fleet Management
 
 **Modules:** SSH + SFTP + MQTT + Syslog, [`recovery-agent.spec.ts`](./test/integration/recipes/recovery-agent.spec.ts)
