@@ -53,7 +53,7 @@ export const TTY_OP_END = 0;
  * keyed by the POSIX termios name. Control characters take a character code (`255` disables
  * one), flags take `0` or `1`, and the two speeds take a baud rate.
  *
- * @since 1.2.0
+ * @since 1.1.1
  */
 export const TerminalMode = {
 	// control characters

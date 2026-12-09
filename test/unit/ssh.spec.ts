@@ -1141,6 +1141,16 @@ function answeringTransport(reject: string[] = []): FakeTransport {
 const sessionOver = (t: FakeTransport) =>
 	new Session(new SshConnection(t as unknown as SshTransport));
 
+// the recipients of the CHANNEL_CLOSE packets a client sent
+const closesIn = (sent: Uint8Array[]) =>
+	sent
+		.filter((p) => p[0] === Msg.CHANNEL_CLOSE)
+		.map((p) => {
+			const r = new SshReader(p);
+			r.byte();
+			return r.uint32();
+		});
+
 describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 	it('shell() with no options sends only the shell request (no pty)', async () => {
 		const t = answeringTransport();
@@ -1210,10 +1220,38 @@ describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 		expect(reqs[2]!.r.stringUtf8()).toBe('cat');
 	});
 
-	it('a rejected pty-req throws ProtocolError and never starts the shell', async () => {
+	it('a rejected pty-req throws ProtocolError, never starts the shell, and closes the channel', async () => {
 		const t = answeringTransport(['pty-req']);
 		await expect(sessionOver(t).shell({ pty: true })).rejects.toBeInstanceOf(ProtocolError);
 		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req']);
+		expect(closesIn(t.sent)).toEqual([1000]);
+	});
+
+	it('closes the channel when the shell or exec request is rejected', async () => {
+		const shellRejected = answeringTransport(['shell']);
+		const s = sessionOver(shellRejected);
+		await expect(s.shell({ pty: true })).rejects.toBeInstanceOf(ProtocolError);
+		await expect(s.shell()).rejects.toBeInstanceOf(ProtocolError);
+		expect(closesIn(shellRejected.sent)).toEqual([1000, 1001]);
+
+		const execRejected = answeringTransport(['exec']);
+		await expect(sessionOver(execRejected).execStream('top', { pty: true })).rejects.toBeInstanceOf(
+			ProtocolError
+		);
+		expect(closesIn(execRejected.sent)).toEqual([1000]);
+	});
+
+	it('types shell() and execStream(command) without resize, and their pty forms with it', () => {
+		// checked by tsc: each @ts-expect-error fails the build if that overload gains resize
+		const calls = async (s: SshSession) => {
+			// @ts-expect-error a shell opened without options has no terminal to resize
+			await (await s.shell()).resize(80, 24);
+			// @ts-expect-error nor has a command started without options
+			await (await s.execStream('cat')).resize(80, 24);
+			await (await s.shell({ pty: true })).resize(80, 24);
+			await (await s.execStream('top', { pty: { rows: 50 } })).resize(80, 24);
+		};
+		expect(calls).toBeTypeOf('function');
 	});
 
 	it('resize sends window-change without wanting a reply', async () => {
@@ -1247,12 +1285,13 @@ describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 		['rows', { rows: 1.5 }],
 		['width', { width: Number.NaN }],
 		['height', { height: 2 ** 32 }]
-	])('rejects an out-of-range %s before sending anything', async (name, pty) => {
+	])('rejects an out-of-range %s before any request, and closes the channel', async (name, pty) => {
 		const t = answeringTransport();
 		await expect(sessionOver(t).shell({ pty })).rejects.toThrow(
 			new RegExp(`${name} must be an integer`)
 		);
 		expect(requestsIn(t.sent)).toEqual([]);
+		expect(closesIn(t.sent)).toEqual([1000]);
 	});
 
 	it('rejects an unknown terminal mode or an out-of-range mode value', async () => {
@@ -1263,6 +1302,7 @@ describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 		).rejects.toThrow(/unknown terminal mode NOPE/);
 		await expect(s.shell({ pty: { modes: { ECHO: -1 } } })).rejects.toBeInstanceOf(ProtocolError);
 		expect(requestsIn(t.sent)).toEqual([]);
+		expect(closesIn(t.sent)).toEqual([1000, 1001]);
 	});
 
 	it('resize rejects an out-of-range size', async () => {

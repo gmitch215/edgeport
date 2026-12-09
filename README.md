@@ -56,8 +56,8 @@ the runtime does not provide. edgeport is:
 
 ## Features
 
-- **SSH** transport, auth, and connection layers: `exec`, interactive `shell` with an optional
-  pseudo-terminal, subsystems.
+- **SSH** transport, auth, and connection layers: `exec`, interactive `shell` (including browser
+  terminals), subsystems.
 - **SFTP** v3 over SSH: read/write/list/stat/rename/remove, plus streaming.
 - **SMTP** send with STARTTLS / implicit TLS and AUTH PLAIN/LOGIN.
 - **IMAP** and **POP3** read access with STARTTLS / implicit TLS.
@@ -161,57 +161,27 @@ const { value } = await reader.read();
 console.log(toUtf8(value!));
 ```
 
-### Pseudo-Terminal (Browser Terminals)
+### Browser Terminals
 
-A plain `shell()` gets no terminal: the remote shell reads stdin as a pipe and prints no prompt.
-Pass `pty` to request a pseudo-terminal first (RFC 4254 `pty-req`), which gives prompts, echo,
-line editing, job control, and full-screen programs such as `top` or `vim`. Call `resize` when
-the terminal changes size (`window-change`).
+A browser terminal such as [xterm.js](https://xtermjs.org/) only draws the bytes it receives, so
+the remote shell has to behave as if a real terminal were attached. SSH arranges that with a
+**pseudo-terminal** (pty): the server emulates a terminal for the shell, so it prints a prompt,
+echoes what you type, handles line editing and Ctrl-C, and can run full-screen programs such as
+`top` or `vim`. A plain `shell()` has no terminal and reads its input the way a script would.
 
-This Worker bridges a browser terminal such as xterm.js over a WebSocket: keystrokes arrive as
-binary frames and size changes as JSON text frames.
-
-```typescript
-import { connect } from 'edgeport/ssh';
-
-export default {
-	async fetch(request: Request, env: Env): Promise<Response> {
-		const { 0: client, 1: server } = new WebSocketPair();
-		server.accept();
-		const ssh = await connect({
-			hostname: 'host',
-			username: 'user',
-			privateKey: { pem: env.SSH_KEY }
-		});
-		const shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
-
-		server.addEventListener('message', ({ data }) => {
-			if (typeof data === 'string') {
-				const { cols, rows } = JSON.parse(data);
-				void shell.resize(cols, rows);
-			} else void shell.write(new Uint8Array(data));
-		});
-		server.addEventListener('close', () => void ssh.close());
-		void (async () => {
-			for await (const chunk of shell.stdout) server.send(chunk);
-			server.close();
-		})();
-		return new Response(null, { status: 101, webSocket: client });
-	}
-};
-```
-
-`pty: true` uses the defaults. Otherwise pass any of `term` (default `xterm-256color`), `cols`
-and `rows` (default 80x24), `width` and `height` in pixels (default 0, unspecified), and
-`modes`, the RFC 4254 terminal modes by name (`TerminalMode` lists them); modes left out keep the
-server's defaults. `execStream` takes the same option to run one command on a terminal, like
-`ssh -t`. On a terminal, stderr arrives on `stdout`.
+Pass `pty` to ask for one, and call `resize` whenever the browser terminal changes size:
 
 ```typescript
-await using top = await ssh.execStream('top', {
-	pty: { term: 'xterm', cols: 120, rows: 40, modes: { IUTF8: 1 } }
-});
+await using ssh = await connect({ hostname: 'host', username: 'user', password: env.PW });
+await using shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
+
+await shell.write('top\n');
+await shell.resize(120, 40); // e.g. from xterm.js onResize
 ```
+
+`pty: true` gives an 80x24 `xterm-256color` terminal, and `execStream(command, { pty })` runs a
+single command on one, like `ssh -t`. See [Browser Terminal](./ADVANCED_USAGE.md#browser-terminal)
+for a Worker that connects xterm.js to a server over a WebSocket, and for every terminal setting.
 
 ### Keyboard-Interactive and Host-Key Pinning
 

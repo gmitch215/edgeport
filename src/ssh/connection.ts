@@ -33,7 +33,7 @@ export interface ChannelExit {
  * Terminal modes for a pseudo-terminal request, keyed by {@link TerminalMode} name. Modes left
  * out keep the server's defaults.
  *
- * @since 1.2.0
+ * @since 1.1.1
  * @example
  * ```typescript
  * const modes: SshTerminalModes = { IUTF8: 1 }; // backspace erases whole utf-8 characters
@@ -44,7 +44,7 @@ export type SshTerminalModes = { [K in keyof typeof TerminalMode]?: number };
 /**
  * Pseudo-terminal settings for an RFC 4254 section 6.2 `pty-req`. Every field is optional.
  *
- * @since 1.2.0
+ * @since 1.1.1
  */
 export interface SshPtyOptions {
 	/** The `TERM` value remote programs see (default `xterm-256color`). */
