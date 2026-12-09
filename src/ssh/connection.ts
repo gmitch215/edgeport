@@ -10,7 +10,7 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { EXTENDED_DATA_STDERR, Msg } from '../constants.js';
+import { EXTENDED_DATA_STDERR, Msg, TerminalMode, TTY_OP_END } from '../constants.js';
 import { ConnectionError, ProtocolError } from '../core/errors.js';
 import { SshReader, SshWriter } from '../wire.js';
 import type { SshTransport } from './transport/transport.js';
@@ -27,6 +27,61 @@ export interface ChannelExit {
 	code: number | null;
 	/** The signal name that terminated the command, or null. */
 	signal: string | null;
+}
+
+/**
+ * Terminal modes for a pseudo-terminal request, keyed by {@link TerminalMode} name. Modes left
+ * out keep the server's defaults.
+ *
+ * @since 1.1.1
+ * @example
+ * ```typescript
+ * const modes: SshTerminalModes = { IUTF8: 1 }; // backspace erases whole utf-8 characters
+ * ```
+ */
+export type SshTerminalModes = { [K in keyof typeof TerminalMode]?: number };
+
+/**
+ * Pseudo-terminal settings for an RFC 4254 section 6.2 `pty-req`. Every field is optional.
+ *
+ * @since 1.1.1
+ */
+export interface SshPtyOptions {
+	/** The `TERM` value remote programs see (default `xterm-256color`). */
+	term?: string;
+	/** Width in character columns (default 80). */
+	cols?: number;
+	/** Height in rows (default 24). */
+	rows?: number;
+	/** Width in pixels (default 0, which leaves it unspecified). */
+	width?: number;
+	/** Height in pixels (default 0, which leaves it unspecified). */
+	height?: number;
+	/** Terminal modes to set (default none, so the server's defaults apply). */
+	modes?: SshTerminalModes;
+}
+
+// pty sizes and mode values are uint32 on the wire, which would silently wrap anything else
+function uint32Arg(name: string, n: number): number {
+	if (!Number.isInteger(n) || n < 0 || n > 0xffffffff)
+		throw new ProtocolError(`${name} must be an integer from 0 to 4294967295, got ${n}`, {
+			protocol: 'ssh'
+		});
+	return n;
+}
+
+// opcode + uint32 pairs in opcode order, closed by TTY_OP_END (RFC 4254 section 8)
+function encodeTerminalModes(modes: SshTerminalModes): Uint8Array {
+	for (const name of Object.keys(modes)) {
+		if (!Object.hasOwn(TerminalMode, name))
+			throw new ProtocolError(`unknown terminal mode ${name}`, { protocol: 'ssh' });
+	}
+	const w = new SshWriter();
+	for (const [name, opcode] of Object.entries(TerminalMode)) {
+		const value = modes[name as keyof typeof TerminalMode];
+		if (value !== undefined) w.byte(opcode).uint32(uint32Arg(name, value));
+	}
+	return w.byte(TTY_OP_END).bytes();
 }
 
 /** A live SSH channel with stdout/stderr streams and a write side. */
@@ -152,14 +207,19 @@ export class SshChannel {
 		for (const w of this.#windowWaiters.splice(0)) w();
 	}
 
-	// sends a CHANNEL_REQUEST and awaits SUCCESS/FAILURE
-	async #request(type: string, extra: (w: SshWriter) => void): Promise<boolean> {
-		const reply = new Promise<boolean>((r) => (this.#reqWaiter = r));
-		const w = new SshWriter()
+	// the CHANNEL_REQUEST header; the caller appends the type-specific fields
+	#requestWriter(type: string, wantReply: boolean): SshWriter {
+		return new SshWriter()
 			.byte(Msg.CHANNEL_REQUEST)
 			.uint32(this.remoteId)
 			.string(type)
-			.boolean(true);
+			.boolean(wantReply);
+	}
+
+	// sends a CHANNEL_REQUEST and awaits SUCCESS/FAILURE
+	async #request(type: string, extra: (w: SshWriter) => void): Promise<boolean> {
+		const reply = new Promise<boolean>((r) => (this.#reqWaiter = r));
+		const w = this.#requestWriter(type, true);
 		extra(w);
 		await this.conn._send(w.bytes());
 		return reply;
@@ -176,6 +236,35 @@ export class SshChannel {
 	async shell(): Promise<void> {
 		if (!(await this.#request('shell', () => {})))
 			throw new ProtocolError('shell request was rejected');
+	}
+
+	/** Requests a pseudo-terminal (RFC 4254 section 6.2); send it before `shell` or `exec`. */
+	async pty(opts: SshPtyOptions): Promise<void> {
+		const term = opts.term ?? 'xterm-256color';
+		const cols = uint32Arg('cols', opts.cols ?? 80);
+		const rows = uint32Arg('rows', opts.rows ?? 24);
+		const width = uint32Arg('width', opts.width ?? 0);
+		const height = uint32Arg('height', opts.height ?? 0);
+		const modes = encodeTerminalModes(opts.modes ?? {});
+		const ok = await this.#request('pty-req', (w) =>
+			w.string(term).uint32(cols).uint32(rows).uint32(width).uint32(height).string(modes)
+		);
+		if (!ok) throw new ProtocolError('pty-req request was rejected');
+	}
+
+	/**
+	 * Sends a `window-change` (RFC 4254 section 6.7) with the new terminal size. No reply is
+	 * awaited, and nothing is sent once the channel is closing.
+	 */
+	async resize(cols: number, rows: number, width = 0, height = 0): Promise<void> {
+		const w = this.#requestWriter('window-change', false)
+			.uint32(uint32Arg('cols', cols))
+			.uint32(uint32Arg('rows', rows))
+			.uint32(uint32Arg('width', width))
+			.uint32(uint32Arg('height', height));
+		// a request on a closed channel id makes OpenSSH drop the whole connection
+		if (this.#closeSent || this.#closed) return;
+		await this.conn._send(w.bytes());
 	}
 
 	/** Starts a subsystem (e.g. `sftp`) on this channel. */

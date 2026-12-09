@@ -35,6 +35,7 @@ the values look like, and where they come from.
 | `BOX` / `deviceHost`                     | SSH/SFTP host (your server, bastion, or edge device)            | `ssh.example.com` or `10.0.0.7`                          | the hostname/IP of a box you can reach on port 22                              |
 | `SSH_KEY`                                | SSH private key (PKCS#8 or OpenSSH PEM)                         | `-----BEGIN PRIVATE KEY-----\n...`                       | `ssh-keygen -t ed25519`; install the `.pub` in the box's `authorized_keys`     |
 | `SSH_KEY_PASSPHRASE`                     | passphrase for an encrypted private key                         | `correct horse battery staple`                           | whatever you set at `ssh-keygen` time                                          |
+| `BOX_HOST_KEY`                           | SHA256 fingerprint of the SSH host key, to pin                  | `SHA256:mJk4...`                                         | `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the box                  |
 | `MAIL` / `SMTP` / `SMTP_HOST`            | SMTP (and IMAP/POP3) server host                                | `smtp.example.com` or `smtp.mx.cloudflare.net`           | your mail provider, or Cloudflare Email Service (see below)                    |
 | `MAIL_USER` / `SMTP_USER`                | SMTP/IMAP/POP3 login                                            | `postmaster@example.com` (or literal `api_token` for CF) | provider mailbox; for CF Email Service the username is the literal `api_token` |
 | `MAIL_PW` / `SMTP_PW` / `CF_EMAIL_TOKEN` | mailbox password or API token                                   | a password, or `v1.0-abc...` token                       | provider; for CF, an API token with **Email Sending: Edit**                    |
@@ -67,6 +68,7 @@ the [Cloudflare Email Service SMTP docs](https://developers.cloudflare.com/email
 | --------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------- |
 | [Mail Service Stack](#mail-service-stack)                       | SMTP + IMAP + POP3 + LDAP + Syslog       | LDAP recipient validation, cross-protocol consistency, audit     |
 | [Secure Deploy/Ops](#secure-deployops)                          | SSH + SFTP                               | Exec, upload+resume, shell tail, clean disconnect                |
+| [Browser Terminal](#browser-terminal)                           | SSH + Workers WebSocket                  | xterm.js on a pty: keys, output, resize, auth + host-key gate    |
 | [CI / Observability](#ci--observability)                        | Syslog + SMTP + IMAP                     | Structured logs -> error alert -> verified email                 |
 | [Realtime Chat](#realtime-chat)                                 | WebSocket + NATS + LDAP + MQTT           | Auth, routing, presence, reconnect/ordering                      |
 | [Resilience & Recovery](#resilience--recovery)                  | NATS (JetStream) + MQTT + Syslog         | Durable continuity, persistent-session drain                     |
@@ -207,6 +209,116 @@ for await (const chunk of shell.stdout) {
 ```
 
 **Use case:** CI/CD deploy steps, remote maintenance, log inspection from a Worker.
+
+## Browser Terminal
+
+**Modules:** SSH + a Workers `WebSocketPair`, [`terminal.spec.ts`](./test/integration/recipes/terminal.spec.ts)
+
+### Prerequisites
+
+- **SSH host** `BOX` + **private key** `SSH_KEY`, and the host key fingerprint `BOX_HOST_KEY` to pin.
+- A way to tell who is asking for the terminal: your session cookie, a Cloudflare Access JWT, or similar (`isOperator` below).
+
+See [Environment & Services](#environment--services) for value formats and how to obtain each.
+
+A terminal page in the browser ([xterm.js](https://xtermjs.org/)) talks to a Worker over a
+WebSocket, and the Worker holds the SSH connection with a pseudo-terminal on the server (the
+[README](./README.md#browser-terminals) explains what a pseudo-terminal is). Keystrokes travel as
+binary frames, size changes as JSON text frames, and the shell's output comes back as binary
+frames.
+
+A terminal is a remote shell, so the Worker checks two things before it opens one:
+
+- **Authenticate the WebSocket upgrade.** Browsers attach cookies to a cross-site WebSocket
+  upgrade as well, so check the `Origin` header along with the signed-in user; otherwise any page
+  the operator visits could open a shell in their name.
+- **Verify the SSH host key.** Pin the server's key fingerprint in `hostKey.verify`, so the
+  credentials and every keystroke go only to the server you meant, never to one in the middle.
+
+```typescript
+import { connect, fingerprint } from 'edgeport/ssh';
+
+export default {
+	async fetch(request: Request, env: Env): Promise<Response> {
+		if (request.headers.get('Upgrade') !== 'websocket')
+			return new Response('expected a websocket', { status: 426 });
+		// your own check: the signed-in user plus the Origin header
+		if (!(await isOperator(request, env))) return new Response('forbidden', { status: 403 });
+
+		const ssh = await connect({
+			hostname: env.BOX,
+			username: 'deploy',
+			privateKey: { pem: env.SSH_KEY },
+			// refuse any server but the one whose key you pinned
+			hostKey: { verify: async (_type, key) => (await fingerprint(key)) === env.BOX_HOST_KEY }
+		});
+		const shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
+
+		const { 0: client, 1: server } = new WebSocketPair();
+		server.accept();
+		server.addEventListener('message', ({ data }) => {
+			if (typeof data === 'string') {
+				const { cols, rows } = JSON.parse(data);
+				void shell.resize(cols, rows);
+			} else void shell.write(new Uint8Array(data));
+		});
+		server.addEventListener('close', () => void ssh.close().catch(() => {}));
+		void (async () => {
+			for await (const chunk of shell.stdout) server.send(chunk);
+			server.close(); // the shell exited
+		})();
+		return new Response(null, { status: 101, webSocket: client });
+	}
+};
+```
+
+In the page, xterm.js wires to the same socket:
+
+```typescript
+const ws = new WebSocket('wss://ops.example.com/terminal');
+ws.binaryType = 'arraybuffer';
+ws.onmessage = ({ data }) => term.write(new Uint8Array(data));
+term.onData((keys) => ws.send(new TextEncoder().encode(keys)));
+term.onResize(({ cols, rows }) => ws.send(JSON.stringify({ cols, rows })));
+```
+
+### Terminal Settings
+
+`pty: true` requests an 80x24 `xterm-256color` terminal. An object sets any of:
+
+| Option            | Default          | Meaning                                                                                  |
+| ----------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| `term`            | `xterm-256color` | the `TERM` value remote programs see                                                     |
+| `cols`, `rows`    | 80, 24           | size in character cells                                                                  |
+| `width`, `height` | 0                | size in pixels; 0 leaves it unspecified                                                  |
+| `modes`           | none             | terminal modes by POSIX termios name, e.g. `{ ECHO: 0, IUTF8: 1 }`; others keep defaults |
+
+Sizes and mode values are uint32 on the wire, so anything but an integer from 0 to 4294967295
+throws a `ProtocolError` before a request is sent. `TerminalMode` (from `edgeport/ssh`) lists the
+modes and their opcodes: RFC 4254 section 8, plus `IUTF8` from RFC 8160. Control characters
+(`VINTR`, `VERASE`, ...) take a character code, with 255 disabling one; flags take 0 or 1;
+`TTY_OP_ISPEED` and `TTY_OP_OSPEED` take a baud rate.
+
+### What Goes Over the Wire
+
+- `pty` sends a `pty-req` channel request (RFC 4254 section 6.2) and waits for the reply before
+  the `shell` or `exec` request. If either request is rejected, or a setting is out of range, the
+  channel is closed before the error is thrown.
+- `resize` sends a `window-change` request (section 6.7). It does not wait for a reply, and it
+  sends nothing once the channel is closing: OpenSSH drops the whole connection when a request
+  names a channel it has already freed.
+- On a pseudo-terminal the remote program writes its errors to the terminal too, so they arrive
+  on `stdout` and `stderr` stays empty.
+- `execStream(command, { pty })` runs one command on a terminal, like `ssh -t host command`:
+
+```typescript
+await using top = await ssh.execStream('top', {
+	pty: { term: 'xterm', cols: 120, rows: 40, modes: { IUTF8: 1 } }
+});
+```
+
+**Use case:** a web console for the servers you operate, without exposing SSH to the browser or
+running a separate bastion.
 
 ## CI / Observability
 

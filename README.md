@@ -56,7 +56,8 @@ the runtime does not provide. edgeport is:
 
 ## Features
 
-- **SSH** transport, auth, and connection layers: `exec`, interactive `shell`, subsystems.
+- **SSH** transport, auth, and connection layers: `exec`, interactive `shell` (including browser
+  terminals), subsystems.
 - **SFTP** v3 over SSH: read/write/list/stat/rename/remove, plus streaming.
 - **SMTP** send with STARTTLS / implicit TLS and AUTH PLAIN/LOGIN.
 - **IMAP** and **POP3** read access with STARTTLS / implicit TLS.
@@ -159,6 +160,28 @@ const reader = shell.stdout.getReader();
 const { value } = await reader.read();
 console.log(toUtf8(value!));
 ```
+
+### Browser Terminals
+
+A browser terminal such as [xterm.js](https://xtermjs.org/) only draws the bytes it receives, so
+the remote shell has to behave as if a real terminal were attached. SSH arranges that with a
+**pseudo-terminal** (pty): the server emulates a terminal for the shell, so it prints a prompt,
+echoes what you type, handles line editing and Ctrl-C, and can run full-screen programs such as
+`top` or `vim`. A plain `shell()` has no terminal and reads its input the way a script would.
+
+Pass `pty` to ask for one, and call `resize` whenever the browser terminal changes size:
+
+```typescript
+await using ssh = await connect({ hostname: 'host', username: 'user', password: env.PW });
+await using shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
+
+await shell.write('top\n');
+await shell.resize(120, 40); // e.g. from xterm.js onResize
+```
+
+`pty: true` gives an 80x24 `xterm-256color` terminal, and `execStream(command, { pty })` runs a
+single command on one, like `ssh -t`. See [Browser Terminal](./ADVANCED_USAGE.md#browser-terminal)
+for a Worker that connects xterm.js to a server over a WebSocket, and for every terminal setting.
 
 ### Keyboard-Interactive and Host-Key Pinning
 
