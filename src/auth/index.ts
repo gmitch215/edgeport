@@ -57,18 +57,32 @@ async function readAuthReply(t: PacketTransport): Promise<Uint8Array> {
 }
 
 // the methods a USERAUTH_FAILURE says can continue (RFC 4252 section 5.1)
-function canContinue(p: Uint8Array): string[] | undefined {
-	if (p[0] !== Msg.USERAUTH_FAILURE) return undefined;
+function failureMethods(p: Uint8Array): string[] {
 	const r = new SshReader(p);
 	r.byte();
 	return r.nameList();
 }
 
-async function tryPassword(
+// passes `t` through, handing each USERAUTH_FAILURE's method list to `onFailure`, so the
+// attempts below still only answer whether they succeeded
+function reportingFailures(
 	t: PacketTransport,
-	user: string,
-	password: string
-): Promise<Uint8Array> {
+	onFailure: (methods: string[]) => void
+): PacketTransport {
+	return {
+		get sessionId() {
+			return t.sessionId;
+		},
+		send: (payload) => t.send(payload),
+		read: async () => {
+			const p = await t.read();
+			if (p[0] === Msg.USERAUTH_FAILURE) onFailure(failureMethods(p));
+			return p;
+		}
+	};
+}
+
+async function tryPassword(t: PacketTransport, user: string, password: string): Promise<boolean> {
 	await t.send(
 		new SshWriter()
 			.byte(Msg.USERAUTH_REQUEST)
@@ -79,14 +93,14 @@ async function tryPassword(
 			.string(password)
 			.bytes()
 	);
-	return readAuthReply(t);
+	return (await readAuthReply(t))[0] === Msg.USERAUTH_SUCCESS;
 }
 
 async function tryPublicKey(
 	t: PacketTransport,
 	user: string,
 	key: { pem: string; passphrase?: string } | CryptoKey
-): Promise<Uint8Array> {
+): Promise<boolean> {
 	const userKey = await loadUserKey(key);
 	// signed data is the request (with the signature flag set) prefixed by the session id
 	const signed = new SshWriter()
@@ -112,14 +126,14 @@ async function tryPublicKey(
 			.string(signature)
 			.bytes()
 	);
-	return readAuthReply(t);
+	return (await readAuthReply(t))[0] === Msg.USERAUTH_SUCCESS;
 }
 
 async function tryKeyboardInteractive(
 	t: PacketTransport,
 	user: string,
 	answer: (prompts: KeyboardPrompt[]) => Promise<string[]>
-): Promise<Uint8Array> {
+): Promise<boolean> {
 	await t.send(
 		new SshWriter()
 			.byte(Msg.USERAUTH_REQUEST)
@@ -132,7 +146,8 @@ async function tryKeyboardInteractive(
 	);
 	for (;;) {
 		const p = await readAuthReply(t);
-		if (p[0] === Msg.USERAUTH_SUCCESS || p[0] === Msg.USERAUTH_FAILURE) return p;
+		if (p[0] === Msg.USERAUTH_SUCCESS) return true;
+		if (p[0] === Msg.USERAUTH_FAILURE) return false;
 		if (p[0] !== Msg.USERAUTH_INFO_REQUEST)
 			throw new ProtocolError(`unexpected auth reply ${p[0]}`);
 		const r = new SshReader(p);
@@ -157,7 +172,7 @@ async function tryKeyboardInteractive(
  * @param t - The handshaken transport.
  * @param opts - Username and the credentials/callbacks to attempt.
  * @throws {AuthError} If every supplied method is rejected; its `methods` lists what the server
- *   still accepts.
+ *   said can still continue (empty when it did not say).
  * @since 1.0.0
  */
 export async function authenticate(t: PacketTransport, opts: AuthOptions): Promise<void> {
@@ -167,24 +182,19 @@ export async function authenticate(t: PacketTransport, opts: AuthOptions): Promi
 		throw new ProtocolError('ssh-userauth service was not accepted');
 
 	const tried: string[] = [];
-	let methods: string[] | undefined;
-	const succeeded = (reply: Uint8Array) => {
-		if (reply[0] === Msg.USERAUTH_SUCCESS) return true;
-		methods = canContinue(reply) ?? methods;
-		return false;
-	};
+	let methods: string[] = [];
+	const auth = reportingFailures(t, (m) => (methods = m));
 	if (opts.privateKey) {
 		tried.push('publickey');
-		if (succeeded(await tryPublicKey(t, opts.username, opts.privateKey))) return;
+		if (await tryPublicKey(auth, opts.username, opts.privateKey)) return;
 	}
 	if (opts.password !== undefined) {
 		tried.push('password');
-		if (succeeded(await tryPassword(t, opts.username, opts.password))) return;
+		if (await tryPassword(auth, opts.username, opts.password)) return;
 	}
 	if (opts.onKeyboardInteractive) {
 		tried.push('keyboard-interactive');
-		if (succeeded(await tryKeyboardInteractive(t, opts.username, opts.onKeyboardInteractive)))
-			return;
+		if (await tryKeyboardInteractive(auth, opts.username, opts.onKeyboardInteractive)) return;
 	}
 	if (tried.length === 0) throw new AuthError('no authentication method provided');
 	throw new AuthError(`authentication failed (tried: ${tried.join(', ')})`, { methods });

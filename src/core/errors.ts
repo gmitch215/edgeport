@@ -72,7 +72,7 @@ export class ProtocolError extends EdgeportError {}
 /**
  * Options accepted by the {@link AuthError} constructor.
  *
- * @since 1.2.0
+ * @since 1.1.1
  */
 export interface AuthErrorOptions extends EdgeportErrorOptions {
 	/** The authentication methods the peer still accepts (see {@link AuthError.methods}). */
@@ -92,27 +92,32 @@ export class AuthError extends EdgeportError {
 	 * in the list; a server that does not take passwords at all answers with e.g.
 	 * `['publickey']`, so a caller can tell the two apart.
 	 *
-	 * @since 1.2.0
+	 * Empty when the peer did not say: no method was attempted, the protocol does not report
+	 * them, or the last rejection named none. Treat an empty list as unknown rather than as
+	 * "nothing is accepted".
+	 *
+	 * @since 1.1.1
 	 * @example
 	 * ```typescript
 	 * try {
 	 * 	await connect({ hostname: 'h', username: 'u', password: 'p' });
 	 * } catch (err) {
-	 * 	if (err instanceof AuthError && !err.methods?.includes('password')) {
-	 * 		// the server does not accept password sign-in
+	 * 	if (err instanceof AuthError && err.methods.length > 0 && !err.methods.includes('password')) {
+	 * 		// the server listed what it accepts, and password is not among them
 	 * 	}
 	 * }
 	 * ```
 	 */
-	readonly methods?: readonly string[];
+	readonly methods: readonly string[];
 
 	/**
 	 * @param message - What went wrong.
-	 * @param options - The protocol, cause, and the methods the peer still accepts.
+	 * @param options - The protocol, cause, and the methods the peer still accepts (default
+	 *   none).
 	 */
 	constructor(message: string, options: AuthErrorOptions = {}) {
 		super(message, options);
-		this.methods = options.methods;
+		this.methods = options.methods ?? [];
 	}
 }
 
