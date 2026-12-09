@@ -247,9 +247,11 @@ export class SshConnection {
 	/**
 	 * @internal sends a `keepalive@openssh.com` global request every `intervalMs` (OpenSSH's
 	 * ServerAliveInterval) and closes the connection once `countMax` in a row go unanswered
-	 * (ServerAliveCountMax); stops when the connection ends.
+	 * (ServerAliveCountMax); an interval of 0 sends none. Stops when the connection ends or is
+	 * closed.
 	 */
 	_keepAlive(intervalMs: number, countMax: number): void {
+		if (intervalMs === 0) return;
 		this.#keepalive = setInterval(() => {
 			if (this.#unanswered >= countMax) {
 				this.#stopKeepAlive();
@@ -421,6 +423,7 @@ export class SshConnection {
 	}
 
 	close(): Promise<void> {
+		this.#stopKeepAlive();
 		return this.transport.close();
 	}
 }

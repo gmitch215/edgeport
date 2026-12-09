@@ -68,18 +68,21 @@ export interface SshConnectOptions {
 	rekeyThresholdBytes?: number;
 	/**
 	 * Sends a `keepalive@openssh.com` request this often while connected, like OpenSSH's
-	 * `ServerAliveInterval` (default 0, off). It keeps an idle connection open through NAT and
-	 * firewalls, and closes it once the server stops answering (see {@link keepaliveCountMax}).
-	 * In a Durable Object the pending timer also keeps the object in memory while connected.
+	 * `ServerAliveInterval`: an integer number of milliseconds up to 2147483647 (the longest a
+	 * timer can wait), or 0 to send none (the default). It keeps an idle connection open through
+	 * NAT and firewalls, and closes it once the server stops answering (see
+	 * {@link keepaliveCountMax}). In a Durable Object it keeps the object in memory, and billed for
+	 * duration, as long as the session is open; see ADVANCED_USAGE.md, "Long-Lived SSH in a
+	 * Durable Object".
 	 *
-	 * @since 1.2.0
+	 * @since 1.1.1
 	 */
 	keepaliveIntervalMs?: number;
 	/**
 	 * Keepalive requests in a row that may go unanswered before the connection is closed, like
-	 * OpenSSH's `ServerAliveCountMax` (default 3).
+	 * OpenSSH's `ServerAliveCountMax`: a positive integer (default 3).
 	 *
-	 * @since 1.2.0
+	 * @since 1.1.1
 	 */
 	keepaliveCountMax?: number;
 }
@@ -694,7 +697,8 @@ export class Session implements SshSession {
  * @returns The authenticated session.
  * @throws {ConnectionError} If the connection or handshake fails.
  * @throws {AuthError} If authentication is rejected.
- * @throws {ProtocolError} If negotiation fails (e.g. no common cipher).
+ * @throws {ProtocolError} If negotiation fails (e.g. no common cipher), or a keepalive option is
+ *   out of range (checked before connecting).
  * @since 1.0.0
  * @example
  * ```typescript
@@ -705,6 +709,7 @@ export class Session implements SshSession {
  * ```
  */
 export async function connect(opts: SshConnectOptions): Promise<SshSession> {
+	const keepalive = keepaliveSettings(opts);
 	const socket = await coreConnect({
 		hostname: opts.hostname,
 		port: opts.port ?? 22,
@@ -727,9 +732,27 @@ export async function connect(opts: SshConnectOptions): Promise<SshSession> {
 		throw err;
 	}
 	const connection = new SshConnection(transport);
-	if (opts.keepaliveIntervalMs && opts.keepaliveIntervalMs > 0)
-		connection._keepAlive(opts.keepaliveIntervalMs, opts.keepaliveCountMax ?? 3);
+	connection._keepAlive(keepalive.intervalMs, keepalive.countMax);
 	return new Session(connection);
+}
+
+// the longest delay a timer takes; longer ones overflow
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// checks the keepalive options before anything is opened; an interval of 0 turns it off
+function keepaliveSettings(opts: SshConnectOptions): { intervalMs: number; countMax: number } {
+	const intervalMs = opts.keepaliveIntervalMs ?? 0;
+	const countMax = opts.keepaliveCountMax ?? 3;
+	if (!Number.isInteger(intervalMs) || intervalMs < 0 || intervalMs > MAX_TIMER_MS)
+		throw new ProtocolError(
+			`keepaliveIntervalMs must be an integer from 0 to ${MAX_TIMER_MS}, got ${intervalMs}`,
+			{ protocol: 'ssh' }
+		);
+	if (!Number.isSafeInteger(countMax) || countMax < 1)
+		throw new ProtocolError(`keepaliveCountMax must be a positive integer, got ${countMax}`, {
+			protocol: 'ssh'
+		});
+	return { intervalMs, countMax };
 }
 
 /**
