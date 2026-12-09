@@ -364,8 +364,12 @@ describe('authentication', () => {
 	const serviceAccept = () =>
 		new SshWriter().byte(Msg.SERVICE_ACCEPT).string('ssh-userauth').bytes();
 	const success = () => new SshWriter().byte(Msg.USERAUTH_SUCCESS).bytes();
-	const failure = () =>
-		new SshWriter().byte(Msg.USERAUTH_FAILURE).nameList(['publickey']).boolean(false).bytes();
+	const failureWith = (methods: string[]) =>
+		new SshWriter().byte(Msg.USERAUTH_FAILURE).nameList(methods).boolean(false).bytes();
+	const failure = () => failureWith(['publickey']);
+	// 60 answers a password request as SSH_MSG_USERAUTH_PASSWD_CHANGEREQ (RFC 4252 section 8)
+	const changeRequest = () =>
+		new SshWriter().byte(Msg.USERAUTH_PK_OK).string('expired').string('').bytes();
 	const banner = () => new SshWriter().byte(Msg.USERAUTH_BANNER).string('hi').string('en').bytes();
 	const infoRequest = () =>
 		new SshWriter()
@@ -415,9 +419,68 @@ describe('authentication', () => {
 			);
 		});
 
-		it('throws AuthError when no method is supplied', async () => {
+		it('throws AuthError with no methods when no method is supplied', async () => {
 			const { t } = mockTransport([serviceAccept()]);
-			await expect(authenticate(t, { username: 'u' })).rejects.toBeInstanceOf(AuthError);
+			const err = await authenticate(t, { username: 'u' }).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toEqual([]);
+		});
+
+		it('defaults AuthError.methods to an empty list', () => {
+			expect(new AuthError('nope').methods).toEqual([]);
+			expect(new AuthError('nope', { protocol: 'ssh' }).methods).toEqual([]);
+			expect(new AuthError('nope', { methods: ['publickey'] }).methods).toEqual(['publickey']);
+		});
+
+		it('reports the methods the server still accepts when every attempt is rejected', async () => {
+			const { t } = mockTransport([serviceAccept(), failure()]);
+			const err = await authenticate(t, { username: 'u', password: 'p' }).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toEqual(['publickey']);
+		});
+
+		it('keeps the list from the last rejection across methods', async () => {
+			const { t } = mockTransport([
+				serviceAccept(),
+				failureWith(['password', 'keyboard-interactive']),
+				infoRequest(),
+				failureWith(['publickey', 'keyboard-interactive'])
+			]);
+			const err = await authenticate(t, {
+				username: 'u',
+				password: 'bad',
+				onKeyboardInteractive: async () => ['bad']
+			}).catch((e: unknown) => e);
+			expect((err as AuthError).methods).toEqual(['publickey', 'keyboard-interactive']);
+		});
+
+		it('reports an empty list when the rejection names no methods', async () => {
+			const { t } = mockTransport([serviceAccept(), failureWith([])]);
+			const err = await authenticate(t, { username: 'u', password: 'p' }).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toEqual([]);
+		});
+
+		it('keeps an empty list when the only attempt ends without USERAUTH_FAILURE', async () => {
+			const { t } = mockTransport([serviceAccept(), changeRequest()]);
+			const err = await authenticate(t, { username: 'u', password: 'p' }).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toEqual([]);
+		});
+
+		it('falls back to the earlier list when a later attempt ends without USERAUTH_FAILURE', async () => {
+			const { t } = mockTransport([
+				serviceAccept(),
+				failureWith(['password', 'keyboard-interactive']),
+				changeRequest()
+			]);
+			const err = await authenticate(t, {
+				username: 'u',
+				privateKey: { pem: osshEd },
+				password: 'p'
+			}).catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(AuthError);
+			expect((err as AuthError).methods).toEqual(['password', 'keyboard-interactive']);
 		});
 
 		it('skips USERAUTH_BANNER before the result', async () => {

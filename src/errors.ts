@@ -13,5 +13,6 @@ export {
 	EdgeportError,
 	ProtocolError,
 	TimeoutError,
+	type AuthErrorOptions,
 	type EdgeportErrorOptions
 } from './core/errors.js';
