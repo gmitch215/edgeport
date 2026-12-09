@@ -63,10 +63,10 @@ export class SshChannel {
 		public remoteId: number,
 		private readonly conn: SshConnection
 	) {
-		// each stream queues up to one window of unread bytes; past that the window is held
+		// sizes chunks in bytes, so each controller's desiredSize tells how much of it is unread
 		const queue: QueuingStrategy<Uint8Array> = {
 			highWaterMark: INITIAL_WINDOW,
-			size: (chunk) => chunk?.length ?? 0
+			size: (chunk) => chunk!.length
 		};
 		this.stdout = new ReadableStream<Uint8Array>(
 			{
@@ -108,17 +108,23 @@ export class SshChannel {
 		await this.#refill();
 	}
 
-	// tops the receive window up once half of it is used, unless a reader is a whole window
-	// behind: then the server runs out of window and waits until that reader catches up
+	// unread bytes queued on the streams still being read; a cancelled stream holds none, and
+	// desiredSize is only null on an errored stream, which never gets this far
+	#backlog(): number {
+		const unread = (c: ReadableStreamDefaultController<Uint8Array>, dropped: boolean) =>
+			dropped ? 0 : INITIAL_WINDOW - c.desiredSize!;
+		return (
+			unread(this.#stdoutCtl, this.#stdoutDropped) + unread(this.#stderrCtl, this.#stderrDropped)
+		);
+	}
+
+	// grants the server more receive window, keeping unread stdout and stderr together with the
+	// credit still outstanding within one window, and only once half a window can be granted;
+	// nothing is sent once the server has finished sending or either side has closed
 	async #refill(): Promise<void> {
-		if (this.recvWindow > WINDOW_REFILL_THRESHOLD) return;
-		if (!this.#streamsClosed) {
-			const behind = (c: ReadableStreamDefaultController<Uint8Array>, dropped: boolean) =>
-				!dropped && (c.desiredSize ?? 1) <= 0;
-			if (behind(this.#stdoutCtl, this.#stdoutDropped)) return;
-			if (behind(this.#stderrCtl, this.#stderrDropped)) return;
-		}
-		const add = INITIAL_WINDOW - this.recvWindow;
+		if (this.#streamsClosed || this.#closeSent || this.#closed) return;
+		const add = INITIAL_WINDOW - this.#backlog() - this.recvWindow;
+		if (add < WINDOW_REFILL_THRESHOLD) return;
 		this.recvWindow += add;
 		await this.conn._send(
 			new SshWriter().byte(Msg.CHANNEL_WINDOW_ADJUST).uint32(this.remoteId).uint32(add).bytes()

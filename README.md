@@ -147,6 +147,9 @@ const b = await ssh.exec('date');
 
 ### Interactive Shell (streaming)
 
+A channel only moves while its output is read: read both `stdout` and `stderr`, or `cancel()` the
+one you do not need (see [Reading SSH Channel Output](./ADVANCED_USAGE.md#reading-ssh-channel-output)).
+
 ```typescript
 import { connect } from 'edgeport/ssh';
 import { toUtf8 } from 'edgeport/util';
