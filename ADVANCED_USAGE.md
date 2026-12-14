@@ -1275,6 +1275,30 @@ for await (const msg of sub) {
 **Use case:** at-least-once webhook delivery made effectively-once with shared edge state, then
 queued, fanned out, audited, and reported.
 
+## Reading SSH Channel Output
+
+Every SSH channel (`shell`, `execStream`, `subsystem`, `forwardOut`) applies SSH flow control
+(RFC 4254 section 5.2) to its output: the server may only send as much as the client has
+granted, and edgeport grants more only as output is read. Unread `stdout` and `stderr` together,
+plus what the server may still send, never exceed one 2 MiB receive window; once 2 MiB is
+waiting, the server pauses until you read some of it. That keeps a Worker's memory bounded however
+fast the command writes, but it means a channel only moves while its output is consumed:
+
+- **Read both streams, or cancel the one you do not need.** Unread `stderr` holds `stdout` back
+  too (and the other way round), so a loop that only reads `stdout` can stall on a command that
+  writes a lot of errors. `cancel()` a stream to drop its data instead of holding the window.
+- **`exec()` and the one-shot helpers read both for you**, and SFTP reads its own channel; this
+  only concerns handles you read yourself.
+
+```typescript
+await using ch = await ssh.execStream('tail -f /var/log/app.log');
+await ch.stderr.cancel(); // not needed: drop it rather than let it hold the window
+for await (const chunk of ch.stdout) console.log(toUtf8(chunk));
+```
+
+Until 1.1.1 the window was granted again as soon as data arrived, so a slow or absent reader let
+output pile up in memory without limit; now it pauses the server instead.
+
 ## Notes on Test Infrastructure
 
 - **Syslog readback:** the Dockerized syslog service ingests on `:5514` and serves the
