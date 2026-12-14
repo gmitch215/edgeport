@@ -712,6 +712,25 @@ same connection, which RESP2 forbids:</p>
 
 <p><strong>Use case:</strong> at-least-once webhook delivery made effectively-once with shared edge state, then
 queued, fanned out, audited, and reported.</p>
+<h2 id="reading-ssh-channel-output" class="tsd-anchor-link">Reading SSH Channel Output<a href="#reading-ssh-channel-output" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Every SSH channel (<code>shell</code>, <code>execStream</code>, <code>subsystem</code>, <code>forwardOut</code>) applies SSH flow control
+(RFC 4254 section 5.2) to its output: the server may only send as much as the client has
+granted, and edgeport grants more only as output is read. Unread <code>stdout</code> and <code>stderr</code> together,
+plus what the server may still send, never exceed one 2 MiB receive window; once 2 MiB is
+waiting, the server pauses until you read some of it. That keeps a Worker's memory bounded however
+fast the command writes, but it means a channel only moves while its output is consumed:</p>
+<ul>
+<li><strong>Read both streams, or cancel the one you do not need.</strong> Unread <code>stderr</code> holds <code>stdout</code> back
+too (and the other way round), so a loop that only reads <code>stdout</code> can stall on a command that
+writes a lot of errors. <code>cancel()</code> a stream to drop its data instead of holding the window.</li>
+<li><strong><code>exec()</code> and the one-shot helpers read both for you</strong>, and SFTP reads its own channel; this
+only concerns handles you read yourself.</li>
+</ul>
+<pre><code class="typescript"><span class="hl-6">await using</span><span class="hl-1"> </span><span class="hl-8">ch</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">ssh</span><span class="hl-1">.</span><span class="hl-0">execStream</span><span class="hl-1">(</span><span class="hl-2">&#39;tail -f /var/log/app.log&#39;</span><span class="hl-1">);</span><br/><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">ch</span><span class="hl-1">.</span><span class="hl-5">stderr</span><span class="hl-1">.</span><span class="hl-0">cancel</span><span class="hl-1">(); </span><span class="hl-3">// not needed: drop it rather than let it hold the window</span><br/><span class="hl-4">for</span><span class="hl-1"> </span><span class="hl-4">await</span><span class="hl-1"> (</span><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">chunk</span><span class="hl-1"> </span><span class="hl-6">of</span><span class="hl-1"> </span><span class="hl-5">ch</span><span class="hl-1">.</span><span class="hl-5">stdout</span><span class="hl-1">) </span><span class="hl-5">console</span><span class="hl-1">.</span><span class="hl-0">log</span><span class="hl-1">(</span><span class="hl-0">toUtf8</span><span class="hl-1">(</span><span class="hl-5">chunk</span><span class="hl-1">));</span>
+</code><button type="button">Copy</button></pre>
+
+<p>Until 1.1.1 the window was granted again as soon as data arrived, so a slow or absent reader let
+output pile up in memory without limit; now it pauses the server instead.</p>
 <h2 id="notes-on-test-infrastructure" class="tsd-anchor-link">Notes on Test Infrastructure<a href="#notes-on-test-infrastructure" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <ul>
 <li><strong>Syslog readback:</strong> the Dockerized syslog service ingests on <code>:5514</code> and serves the
@@ -841,6 +860,7 @@ signaling + pager-mode MESSAGE path.</li>
 <li>
 <ul>
 <li><a href="#prerequisites-20"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#reading-ssh-channel-output"><span>Reading <wbr/>SSH <wbr/>Channel <wbr/>Output</span></a></li>
 <li><a href="#notes-on-test-infrastructure"><span>Notes on <wbr/>Test <wbr/>Infrastructure</span></a></li></ul></div></details></div>
 <div class="site-menu">
 <nav class="tsd-navigation"><a href="../modules.html">edgeport - v1.1.0</a>
