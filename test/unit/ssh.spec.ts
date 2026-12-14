@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { authenticate, type PacketTransport } from '../../src/auth';
 import { Msg } from '../../src/constants';
 import { AuthError, ConnectionError, ProtocolError } from '../../src/core/errors';
@@ -23,7 +23,14 @@ import {
 import { sudo, sudoExec } from '../../src/ssh';
 import { SshConnection, type ChannelExit, type SshTerminalModes } from '../../src/ssh/connection';
 import * as sshIndex from '../../src/ssh/index';
-import { Session, type SshSession, type SshTerminalHandle } from '../../src/ssh/index';
+import {
+	Session,
+	type ExecResult,
+	type SshChannelHandle,
+	type SshSession,
+	type SshTerminalHandle,
+	type SshTerminalSession
+} from '../../src/ssh/index';
 import { assertSafeDeletePath, shellQuote } from '../../src/ssh/shell-quote';
 import { SshTransport } from '../../src/ssh/transport/transport';
 import { SshReader, SshWriter, toMpintBody } from '../../src/wire';
@@ -655,7 +662,9 @@ function stubChannel(opts: {
 // === sudo (was test/unit/ssh-sudo.spec.ts) ===
 
 // a fake session capturing the execStream command and handing back a stub channel
-function fakeSession(channel: ReturnType<typeof stubChannel>): SshSession & { commands: string[] } {
+function fakeSession(
+	channel: ReturnType<typeof stubChannel>
+): SshTerminalSession & { commands: string[] } {
 	const commands: string[] = [];
 	const session = {
 		commands,
@@ -679,7 +688,7 @@ function fakeSession(channel: ReturnType<typeof stubChannel>): SshSession & { co
 		close: async () => {},
 		[Symbol.asyncDispose]: async () => {}
 	};
-	return session as unknown as SshSession & { commands: string[] };
+	return session as unknown as SshTerminalSession & { commands: string[] };
 }
 
 describe('sudo', () => {
@@ -1214,6 +1223,76 @@ const closesIn = (sent: Uint8Array[]) =>
 			return r.uint32();
 		});
 
+// an SshSession written against 1.1.0, before the pty options: a decorator that logs the
+// commands it starts and forwards everything to the session it wraps. Its shell() and
+// execStream() take no options and return plain channel handles, as they did then
+class LoggingSession implements SshSession {
+	readonly log: string[] = [];
+	constructor(private readonly inner: SshSession) {}
+	exec(command: string): Promise<ExecResult> {
+		this.log.push(command);
+		return this.inner.exec(command);
+	}
+	shell(): Promise<SshChannelHandle> {
+		return this.inner.shell();
+	}
+	execStream(command: string): Promise<SshChannelHandle> {
+		this.log.push(command);
+		return this.inner.execStream(command);
+	}
+	subsystem(name: string): Promise<SshChannelHandle> {
+		return this.inner.subsystem(name);
+	}
+	forwardOut(host: string, port: number): Promise<SshChannelHandle> {
+		return this.inner.forwardOut(host, port);
+	}
+	rekey(): Promise<void> {
+		return this.inner.rekey();
+	}
+	run(...args: Parameters<SshSession['run']>) {
+		return this.inner.run(...args);
+	}
+	test(...args: Parameters<SshSession['test']>) {
+		return this.inner.test(...args);
+	}
+	exists(...args: Parameters<SshSession['exists']>) {
+		return this.inner.exists(...args);
+	}
+	mkdirp(...args: Parameters<SshSession['mkdirp']>) {
+		return this.inner.mkdirp(...args);
+	}
+	rm(...args: Parameters<SshSession['rm']>) {
+		return this.inner.rm(...args);
+	}
+	chmod(...args: Parameters<SshSession['chmod']>) {
+		return this.inner.chmod(...args);
+	}
+	stat(...args: Parameters<SshSession['stat']>) {
+		return this.inner.stat(...args);
+	}
+	df(...args: Parameters<SshSession['df']>) {
+		return this.inner.df(...args);
+	}
+	which(...args: Parameters<SshSession['which']>) {
+		return this.inner.which(...args);
+	}
+	readTextFile(...args: Parameters<SshSession['readTextFile']>) {
+		return this.inner.readTextFile(...args);
+	}
+	writeTextFile(...args: Parameters<SshSession['writeTextFile']>) {
+		return this.inner.writeTextFile(...args);
+	}
+	spawnDetached(...args: Parameters<SshSession['spawnDetached']>) {
+		return this.inner.spawnDetached(...args);
+	}
+	close(): Promise<void> {
+		return this.inner.close();
+	}
+	[Symbol.asyncDispose](): Promise<void> {
+		return this.close();
+	}
+}
+
 describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 	it('shell() with no options sends only the shell request (no pty)', async () => {
 		const t = answeringTransport();
@@ -1306,7 +1385,7 @@ describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 
 	it('types shell() and execStream(command) without resize, and their pty forms with it', () => {
 		// checked by tsc: each @ts-expect-error fails the build if that overload gains resize
-		const calls = async (s: SshSession) => {
+		const calls = async (s: SshTerminalSession) => {
 			// @ts-expect-error a shell opened without options has no terminal to resize
 			await (await s.shell()).resize(80, 24);
 			// @ts-expect-error nor has a command started without options
@@ -1315,6 +1394,22 @@ describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
 			await (await s.execStream('top', { pty: { rows: 50 } })).resize(80, 24);
 		};
 		expect(calls).toBeTypeOf('function');
+	});
+
+	it('still accepts an SshSession implementation written against 1.1.0', async () => {
+		// checked by tsc: LoggingSession implements SshSession with the 1.1.0 shell() and
+		// execStream(command), so SshSession itself must not gain the pty overloads
+		expectTypeOf<LoggingSession>().toExtend<SshSession>();
+		expectTypeOf<LoggingSession>().not.toExtend<SshTerminalSession>();
+		expectTypeOf<Session>().toExtend<SshTerminalSession>();
+		expectTypeOf(sshIndex.connect).returns.resolves.toEqualTypeOf<SshTerminalSession>();
+
+		// and it still works where an SshSession is taken
+		const ch = stubChannel({ stdout: enc.encode('root\n') });
+		const logged = new LoggingSession(fakeSession(ch));
+		const result = await sudo(logged, 'whoami', { password: 'hunter2' });
+		expect(logged.log).toEqual(["sudo -S -p '' whoami"]);
+		expect(dec.decode(result.stdout)).toBe('root\n');
 	});
 
 	it('resize sends window-change without wanting a reply', async () => {

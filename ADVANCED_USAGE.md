@@ -255,17 +255,26 @@ export default {
 		const shell = await ssh.shell({ pty: { cols: 80, rows: 24 } });
 
 		const { 0: client, 1: server } = new WebSocketPair();
+		server.binaryType = 'arraybuffer'; // binary frames otherwise arrive as Blobs
 		server.accept();
 		server.addEventListener('message', ({ data }) => {
+			let sent: Promise<void>;
 			if (typeof data === 'string') {
 				const { cols, rows } = JSON.parse(data);
-				void shell.resize(cols, rows);
-			} else void shell.write(new Uint8Array(data));
+				sent = shell.resize(cols, rows);
+			} else sent = shell.write(new Uint8Array(data));
+			sent.catch(() => {}); // input that races the shell's exit has nowhere to go
 		});
 		server.addEventListener('close', () => void ssh.close().catch(() => {}));
 		void (async () => {
-			for await (const chunk of shell.stdout) server.send(chunk);
-			server.close(); // the shell exited
+			try {
+				for await (const chunk of shell.stdout) server.send(chunk);
+				await shell.exit; // let the channel finish closing before the socket's close ends ssh
+				server.close(1000, 'shell exited');
+			} catch {
+				// the page went away (send after close) or the ssh connection dropped
+				server.close(1011, 'connection lost');
+			}
 		})();
 		return new Response(null, { status: 101, webSocket: client });
 	}
