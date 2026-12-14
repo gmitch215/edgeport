@@ -282,33 +282,45 @@ export class SshConnection {
 		(ch: { remoteId: number; window: number; maxPacket: number } | null) => void
 	>();
 	#keepalive: ReturnType<typeof setInterval> | undefined;
-	#unanswered = 0;
 	constructor(private readonly transport: SshTransport) {
 		void this.#runPump(); // background reader; errors fail open channels internally
 	}
 
 	/**
 	 * @internal sends a `keepalive@openssh.com` global request every `intervalMs` (OpenSSH's
-	 * ServerAliveInterval) and closes the connection once `countMax` in a row go unanswered
-	 * (ServerAliveCountMax); an interval of 0 sends none. Stops when the connection ends or is
-	 * closed.
+	 * ServerAliveInterval) and closes the connection once `countMax` intervals in a row pass
+	 * without a packet from the server (ServerAliveCountMax); an interval of 0 sends none. As in
+	 * OpenSSH, any packet counts as an answer, the kex packets of a rekey included, so a request
+	 * held back by a rekey cannot close a connection whose server is still talking. Stops when the
+	 * connection ends or is closed.
 	 */
 	_keepAlive(intervalMs: number, countMax: number): void {
 		if (intervalMs === 0) return;
+		let seen = this.transport.packetsRead;
+		let silent = 0; // intervals in a row without a packet from the server
+		let held = false; // the last request has not gone out yet (sends wait out a rekey)
 		this.#keepalive = setInterval(() => {
-			if (this.#unanswered >= countMax) {
+			if (this.transport.packetsRead !== seen) {
+				seen = this.transport.packetsRead;
+				silent = 0;
+			}
+			if (silent >= countMax) {
 				this.#stopKeepAlive();
 				void this.transport.close().catch(() => {});
 				return;
 			}
-			this.#unanswered++;
+			silent++;
+			if (held) return; // one waiting request is enough; don't queue more behind it
+			held = true;
 			void this._send(
 				new SshWriter()
 					.byte(Msg.GLOBAL_REQUEST)
 					.string('keepalive@openssh.com')
 					.boolean(true)
 					.bytes()
-			).catch(() => {});
+			)
+				.catch(() => {})
+				.finally(() => (held = false));
 		}, intervalMs);
 	}
 
@@ -412,8 +424,7 @@ export class SshConnection {
 				break;
 			case Msg.REQUEST_SUCCESS:
 			case Msg.REQUEST_FAILURE:
-				this.#unanswered = 0; // a keepalive reply: the only global request we send
-				break;
+				break; // a keepalive reply; _keepAlive counts it like any other packet
 			default:
 				break; // ignore other connection-layer messages
 		}

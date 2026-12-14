@@ -367,7 +367,7 @@ this.ssh = await connect({
 	username: 'deploy',
 	privateKey: { pem: this.env.SSH_KEY },
 	keepaliveIntervalMs: 30_000, // one keepalive@openssh.com every 30 s
-	keepaliveCountMax: 3 // closed once 3 in a row go unanswered
+	keepaliveCountMax: 3 // closed after 3 intervals in a row with nothing from the server
 });
 ```
 

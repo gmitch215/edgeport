@@ -79,8 +79,10 @@ export interface SshConnectOptions {
 	 */
 	keepaliveIntervalMs?: number;
 	/**
-	 * Keepalive requests in a row that may go unanswered before the connection is closed, like
-	 * OpenSSH's `ServerAliveCountMax`: a positive integer (default 3).
+	 * Keepalive intervals in a row that may pass without a packet from the server before the
+	 * connection is closed, like OpenSSH's `ServerAliveCountMax`: a positive integer (default 3).
+	 * As in OpenSSH, any packet counts, not only a keepalive reply, so a busy connection or a key
+	 * re-exchange in progress is never mistaken for a silent server.
 	 *
 	 * @since 1.1.1
 	 */

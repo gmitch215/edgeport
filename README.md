@@ -252,7 +252,8 @@ await ssh.rekey(); // or force one now
 
 Like OpenSSH's `ServerAliveInterval`, `keepaliveIntervalMs` sends a `keepalive@openssh.com`
 request while the session is open, which keeps an idle connection alive through NAT and firewalls,
-and `keepaliveCountMax` (default 3) closes it once that many in a row go unanswered. It is off by
+and `keepaliveCountMax` (default 3) closes it once that many intervals in a row pass without a
+word from the server (any packet counts, as in OpenSSH). It is off by
 default; holding a session open in a Durable Object has billing implications, covered in
 [Long-Lived SSH in a Durable Object](./ADVANCED_USAGE.md#long-lived-ssh-in-a-durable-object).
 
@@ -261,7 +262,7 @@ await using ssh = await connect({
 	hostname: 'host',
 	username: 'user',
 	password: env.PW,
-	keepaliveIntervalMs: 30_000 // every 30 s; closed after 3 unanswered
+	keepaliveIntervalMs: 30_000 // every 30 s; closed after 3 silent intervals
 });
 ```
 

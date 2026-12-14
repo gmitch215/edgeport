@@ -549,6 +549,7 @@ describe('transport', () => {
 		await server.write(await none.seal(2, new SshWriter().byte(Msg.NEWKEYS).bytes()));
 		const p = await transport.read();
 		expect(p[0]).toBe(Msg.NEWKEYS);
+		expect(transport.packetsRead).toBe(3); // the skipped ones count too (keepalive liveness)
 	});
 });
 
@@ -1043,6 +1044,7 @@ describe('spawnDetached', () => {
 
 class FakeTransport {
 	readonly sent: Uint8Array[] = [];
+	packetsRead = 0;
 	#inbox: Uint8Array[] = [];
 	#waiters: ((p: Uint8Array) => void)[] = [];
 
@@ -1069,6 +1071,7 @@ class FakeTransport {
 
 	/** test hook: deliver one inbound packet to the pump */
 	inject(p: Uint8Array): void {
+		this.packetsRead++;
 		const w = this.#waiters.shift();
 		if (w) w(p);
 		else this.#inbox.push(p);
@@ -1221,6 +1224,94 @@ describe('SSH keepalive (OpenSSH ServerAliveInterval)', () => {
 		expect(keepalives(t.sent)).toHaveLength(1);
 		expect(t.closes).toBe(1);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	describe('during a rekey', () => {
+		// holds sendData behind a gate while a rekey is in flight, as SshTransport does; the kex
+		// packets the real transport reads itself never reach the pump, but they are counted
+		class RekeyingTransport extends FakeTransport {
+			closes = 0;
+			#gate: Promise<void> | null = null;
+			#open = () => {};
+			startRekey(): void {
+				this.#gate = new Promise((r) => (this.#open = r));
+			}
+			finishRekey(): void {
+				this.#gate = null;
+				this.#open();
+			}
+			kexPacket(): void {
+				this.packetsRead++;
+			}
+			override async sendData(payload: Uint8Array): Promise<void> {
+				if (this.#gate) await this.#gate;
+				return super.sendData(payload);
+			}
+			override close(): Promise<void> {
+				this.closes++;
+				return Promise.resolve();
+			}
+		}
+
+		it('holds one request back and stays connected while the server is still talking', async () => {
+			const t = new RekeyingTransport();
+			const conn = over(t);
+			conn._keepAlive(1000, 2);
+			t.startRekey();
+			// a slow kex spanning more intervals than countMax: the server answers bit by bit
+			for (let i = 0; i < 6; i++) {
+				await vi.advanceTimersByTimeAsync(1000);
+				t.kexPacket();
+			}
+			expect(t.closes).toBe(0);
+			expect(keepalives(t.sent)).toHaveLength(0); // held, not sent
+			t.finishRekey();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(keepalives(t.sent)).toHaveLength(1); // only one was queued
+			t.inject(new SshWriter().byte(Msg.REQUEST_SUCCESS).bytes());
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(keepalives(t.sent)).toHaveLength(2); // and the timer goes on as before
+			expect(t.closes).toBe(0);
+			await conn.close();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('still closes the connection when the server goes silent mid-rekey', async () => {
+			const t = new RekeyingTransport();
+			over(t)._keepAlive(1000, 2);
+			t.startRekey();
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(t.closes).toBe(0);
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(t.closes).toBe(1);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(keepalives(t.sent)).toHaveLength(0);
+		});
+
+		it('waits out a real SshTransport rekey that the server is still answering', async () => {
+			const { socket, server } = mockConnection();
+			const transport = new SshTransport(socket);
+			const send = vi.spyOn(transport, 'send');
+			const close = vi.spyOn(transport, 'close');
+			const conn = new SshConnection(transport);
+			conn._keepAlive(1000, 2);
+			void transport.requestRekey().catch(() => {}); // our KEXINIT goes out; sendData is gated
+			const none = new NoneCipher();
+			const ignore = new SshWriter().byte(Msg.IGNORE).string('').bytes();
+			// transport-level packets are all a server may send mid-kex (RFC 4253 7.1)
+			for (let seq = 0; seq < 6; seq++) {
+				await vi.advanceTimersByTimeAsync(1000);
+				await server.write(await none.seal(seq, ignore));
+			}
+			await vi.advanceTimersByTimeAsync(0);
+			expect(close).not.toHaveBeenCalled();
+			const sentTypes = send.mock.calls.map(([p]) => p[0]);
+			expect(sentTypes).toEqual([Msg.KEXINIT]); // the keepalive is still held
+			// then the server falls silent: two empty intervals, and the third check closes
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(close).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		});
 	});
 });
 

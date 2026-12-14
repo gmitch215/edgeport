@@ -65,10 +65,19 @@ export class SshTransport {
 	#rekey: Rekey | null = null;
 	#rekeyGate: Promise<void> | null = null;
 	#writeChain: Promise<void> = Promise.resolve();
+	#packetsRead = 0;
 	/** Re-exchange keys after roughly this many bytes flow; 0 disables auto-rekey. */
 	rekeyThresholdBytes = DEFAULT_REKEY_BYTES;
 	/** The session identifier (H of the first kex); set after the handshake. */
 	sessionId!: Uint8Array;
+
+	/**
+	 * @internal packets read from the server so far, including those {@link read} handles itself
+	 * (kex, IGNORE, DEBUG); keepalive treats any of them as a sign the server is alive.
+	 */
+	get packetsRead(): number {
+		return this.#packetsRead;
+	}
 
 	constructor(private readonly socket: CoreSocket) {
 		this.#reader = socket.reader;
@@ -100,6 +109,7 @@ export class SshTransport {
 		for (;;) {
 			const payload = await this.#rx.open(this.#rxSeq, this.#reader);
 			this.#rxSeq = (this.#rxSeq + 1) >>> 0;
+			this.#packetsRead++;
 			this.#account(payload.length);
 			const type = payload[0];
 			if (type === Msg.IGNORE || type === Msg.DEBUG) continue;
