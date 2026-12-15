@@ -62,6 +62,12 @@ the values look like, and where they come from.</p>
 <td>whatever you set at <code>ssh-keygen</code> time</td>
 </tr>
 <tr>
+<td><code>BOX_HOST_KEY</code></td>
+<td>SHA256 fingerprint of the SSH host key, to pin</td>
+<td><code>SHA256:mJk4...</code></td>
+<td><code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> on the box</td>
+</tr>
+<tr>
 <td><code>MAIL</code> / <code>SMTP</code> / <code>SMTP_HOST</code></td>
 <td>SMTP (and IMAP/POP3) server host</td>
 <td><code>smtp.example.com</code> or <code>smtp.mx.cloudflare.net</code></td>
@@ -208,6 +214,11 @@ the <a href="https://developers.cloudflare.com/email-service/api/send-emails/smt
 <td>Exec, upload+resume, shell tail, clean disconnect</td>
 </tr>
 <tr>
+<td><a href="#browser-terminal">Browser Terminal</a></td>
+<td>SSH + Workers WebSocket</td>
+<td>xterm.js on a pty: keys, output, resize, auth + host-key gate</td>
+</tr>
+<tr>
 <td><a href="#ci--observability">CI / Observability</a></td>
 <td>Syslog + SMTP + IMAP</td>
 <td>Structured logs -&gt; error alert -&gt; verified email</td>
@@ -338,9 +349,92 @@ logs over an interactive <code>shell()</code> channel, and verify a clean <code>
 </code><button type="button">Copy</button></pre>
 
 <p><strong>Use case:</strong> CI/CD deploy steps, remote maintenance, log inspection from a Worker.</p>
+<h2 id="browser-terminal" class="tsd-anchor-link">Browser Terminal<a href="#browser-terminal" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p><strong>Modules:</strong> SSH + a Workers <code>WebSocketPair</code>, <a href="../media/terminal.spec.ts"><code>terminal.spec.ts</code></a></p>
+<h3 id="prerequisites-2" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-2" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li><strong>SSH host</strong> <code>BOX</code> + <strong>private key</strong> <code>SSH_KEY</code>, and the host key fingerprint <code>BOX_HOST_KEY</code> to pin.</li>
+<li>A way to tell who is asking for the terminal: your session cookie, a Cloudflare Access JWT, or similar (<code>isOperator</code> below).</li>
+</ul>
+<p>See <a href="#environment--services">Environment &amp; Services</a> for value formats and how to obtain each.</p>
+<p>A terminal page in the browser (<a href="https://xtermjs.org/">xterm.js</a>) talks to a Worker over a
+WebSocket, and the Worker holds the SSH connection with a pseudo-terminal on the server (the
+<a href="../#browser-terminals">README</a> explains what a pseudo-terminal is). Keystrokes travel as
+binary frames, size changes as JSON text frames, and the shell's output comes back as binary
+frames.</p>
+<p>A terminal is a remote shell, so the Worker checks two things before it opens one:</p>
+<ul>
+<li><strong>Authenticate the WebSocket upgrade.</strong> Browsers attach cookies to a cross-site WebSocket
+upgrade as well, so check the <code>Origin</code> header along with the signed-in user; otherwise any page
+the operator visits could open a shell in their name.</li>
+<li><strong>Verify the SSH host key.</strong> Pin the server's key fingerprint in <code>hostKey.verify</code>, so the
+credentials and every keystroke go only to the server you meant, never to one in the middle.</li>
+</ul>
+<pre><code class="typescript"><span class="hl-4">import</span><span class="hl-1"> { </span><span class="hl-5">connect</span><span class="hl-1">, </span><span class="hl-5">fingerprint</span><span class="hl-1"> } </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;edgeport/ssh&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-4">export</span><span class="hl-1"> </span><span class="hl-4">default</span><span class="hl-1"> {</span><br/><span class="hl-1">	</span><span class="hl-6">async</span><span class="hl-1"> </span><span class="hl-0">fetch</span><span class="hl-1">(</span><span class="hl-5">request</span><span class="hl-1">: </span><span class="hl-7">Request</span><span class="hl-1">, </span><span class="hl-5">env</span><span class="hl-1">: </span><span class="hl-7">Env</span><span class="hl-1">): </span><span class="hl-7">Promise</span><span class="hl-1">&lt;</span><span class="hl-7">Response</span><span class="hl-1">&gt; {</span><br/><span class="hl-1">		</span><span class="hl-4">if</span><span class="hl-1"> (</span><span class="hl-5">request</span><span class="hl-1">.</span><span class="hl-5">headers</span><span class="hl-1">.</span><span class="hl-0">get</span><span class="hl-1">(</span><span class="hl-2">&#39;Upgrade&#39;</span><span class="hl-1">) !== </span><span class="hl-2">&#39;websocket&#39;</span><span class="hl-1">)</span><br/><span class="hl-1">			</span><span class="hl-4">return</span><span class="hl-1"> </span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">Response</span><span class="hl-1">(</span><span class="hl-2">&#39;expected a websocket&#39;</span><span class="hl-1">, { </span><span class="hl-5">status:</span><span class="hl-1"> </span><span class="hl-10">426</span><span class="hl-1"> });</span><br/><span class="hl-1">		</span><span class="hl-3">// your own check: the signed-in user plus the Origin header</span><br/><span class="hl-1">		</span><span class="hl-4">if</span><span class="hl-1"> (!(</span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">isOperator</span><span class="hl-1">(</span><span class="hl-5">request</span><span class="hl-1">, </span><span class="hl-5">env</span><span class="hl-1">))) </span><span class="hl-4">return</span><span class="hl-1"> </span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">Response</span><span class="hl-1">(</span><span class="hl-2">&#39;forbidden&#39;</span><span class="hl-1">, { </span><span class="hl-5">status:</span><span class="hl-1"> </span><span class="hl-10">403</span><span class="hl-1"> });</span><br/><br/><span class="hl-1">		</span><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">ssh</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">connect</span><span class="hl-1">({</span><br/><span class="hl-1">			</span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">BOX</span><span class="hl-1">,</span><br/><span class="hl-1">			</span><span class="hl-5">username:</span><span class="hl-1"> </span><span class="hl-2">&#39;deploy&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">			</span><span class="hl-5">privateKey:</span><span class="hl-1"> { </span><span class="hl-5">pem:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">SSH_KEY</span><span class="hl-1"> },</span><br/><span class="hl-1">			</span><span class="hl-3">// refuse any server but the one whose key you pinned</span><br/><span class="hl-1">			</span><span class="hl-5">hostKey:</span><span class="hl-1"> { </span><span class="hl-0">verify</span><span class="hl-5">:</span><span class="hl-1"> </span><span class="hl-6">async</span><span class="hl-1"> (</span><span class="hl-5">_type</span><span class="hl-1">, </span><span class="hl-5">key</span><span class="hl-1">) </span><span class="hl-6">=&gt;</span><span class="hl-1"> (</span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">fingerprint</span><span class="hl-1">(</span><span class="hl-5">key</span><span class="hl-1">)) === </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">BOX_HOST_KEY</span><span class="hl-1"> }</span><br/><span class="hl-1">		});</span><br/><span class="hl-1">		</span><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">shell</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">ssh</span><span class="hl-1">.</span><span class="hl-0">shell</span><span class="hl-1">({ </span><span class="hl-5">pty:</span><span class="hl-1"> { </span><span class="hl-5">cols:</span><span class="hl-1"> </span><span class="hl-10">80</span><span class="hl-1">, </span><span class="hl-5">rows:</span><span class="hl-1"> </span><span class="hl-10">24</span><span class="hl-1"> } });</span><br/><br/><span class="hl-1">		</span><span class="hl-6">const</span><span class="hl-1"> { </span><span class="hl-10">0</span><span class="hl-1">: </span><span class="hl-8">client</span><span class="hl-1">, </span><span class="hl-10">1</span><span class="hl-1">: </span><span class="hl-8">server</span><span class="hl-1"> } = </span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">WebSocketPair</span><span class="hl-1">();</span><br/><span class="hl-1">		</span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-5">binaryType</span><span class="hl-1"> = </span><span class="hl-2">&#39;arraybuffer&#39;</span><span class="hl-1">; </span><span class="hl-3">// binary frames otherwise arrive as Blobs</span><br/><span class="hl-1">		</span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-0">accept</span><span class="hl-1">();</span><br/><span class="hl-1">		</span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-0">addEventListener</span><span class="hl-1">(</span><span class="hl-2">&#39;message&#39;</span><span class="hl-1">, ({ </span><span class="hl-5">data</span><span class="hl-1"> }) </span><span class="hl-6">=&gt;</span><span class="hl-1"> {</span><br/><span class="hl-1">			</span><span class="hl-6">let</span><span class="hl-1"> </span><span class="hl-5">sent</span><span class="hl-1">: </span><span class="hl-7">Promise</span><span class="hl-1">&lt;</span><span class="hl-7">void</span><span class="hl-1">&gt;;</span><br/><span class="hl-1">			</span><span class="hl-4">if</span><span class="hl-1"> (</span><span class="hl-6">typeof</span><span class="hl-1"> </span><span class="hl-5">data</span><span class="hl-1"> === </span><span class="hl-2">&#39;string&#39;</span><span class="hl-1">) {</span><br/><span class="hl-1">				</span><span class="hl-6">const</span><span class="hl-1"> { </span><span class="hl-8">cols</span><span class="hl-1">, </span><span class="hl-8">rows</span><span class="hl-1"> } = </span><span class="hl-8">JSON</span><span class="hl-1">.</span><span class="hl-0">parse</span><span class="hl-1">(</span><span class="hl-5">data</span><span class="hl-1">);</span><br/><span class="hl-1">				</span><span class="hl-5">sent</span><span class="hl-1"> = </span><span class="hl-5">shell</span><span class="hl-1">.</span><span class="hl-0">resize</span><span class="hl-1">(</span><span class="hl-5">cols</span><span class="hl-1">, </span><span class="hl-5">rows</span><span class="hl-1">);</span><br/><span class="hl-1">			} </span><span class="hl-4">else</span><span class="hl-1"> </span><span class="hl-5">sent</span><span class="hl-1"> = </span><span class="hl-5">shell</span><span class="hl-1">.</span><span class="hl-0">write</span><span class="hl-1">(</span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">Uint8Array</span><span class="hl-1">(</span><span class="hl-5">data</span><span class="hl-1">));</span><br/><span class="hl-1">			</span><span class="hl-5">sent</span><span class="hl-1">.</span><span class="hl-0">catch</span><span class="hl-1">(() </span><span class="hl-6">=&gt;</span><span class="hl-1"> {}); </span><span class="hl-3">// input that races the shell&#39;s exit has nowhere to go</span><br/><span class="hl-1">		});</span><br/><span class="hl-1">		</span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-0">addEventListener</span><span class="hl-1">(</span><span class="hl-2">&#39;close&#39;</span><span class="hl-1">, () </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-6">void</span><span class="hl-1"> </span><span class="hl-5">ssh</span><span class="hl-1">.</span><span class="hl-0">close</span><span class="hl-1">().</span><span class="hl-0">catch</span><span class="hl-1">(() </span><span class="hl-6">=&gt;</span><span class="hl-1"> {}));</span><br/><span class="hl-1">		</span><span class="hl-6">void</span><span class="hl-1"> (</span><span class="hl-6">async</span><span class="hl-1"> () </span><span class="hl-6">=&gt;</span><span class="hl-1"> {</span><br/><span class="hl-1">			</span><span class="hl-4">try</span><span class="hl-1"> {</span><br/><span class="hl-1">				</span><span class="hl-4">for</span><span class="hl-1"> </span><span class="hl-4">await</span><span class="hl-1"> (</span><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">chunk</span><span class="hl-1"> </span><span class="hl-6">of</span><span class="hl-1"> </span><span class="hl-5">shell</span><span class="hl-1">.</span><span class="hl-5">stdout</span><span class="hl-1">) </span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-0">send</span><span class="hl-1">(</span><span class="hl-5">chunk</span><span class="hl-1">);</span><br/><span class="hl-1">				</span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">shell</span><span class="hl-1">.</span><span class="hl-5">exit</span><span class="hl-1">; </span><span class="hl-3">// let the channel finish closing before the socket&#39;s close ends ssh</span><br/><span class="hl-1">				</span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-0">close</span><span class="hl-1">(</span><span class="hl-10">1000</span><span class="hl-1">, </span><span class="hl-2">&#39;shell exited&#39;</span><span class="hl-1">);</span><br/><span class="hl-1">			} </span><span class="hl-4">catch</span><span class="hl-1"> {</span><br/><span class="hl-1">				</span><span class="hl-3">// the page went away (send after close) or the ssh connection dropped</span><br/><span class="hl-1">				</span><span class="hl-5">server</span><span class="hl-1">.</span><span class="hl-0">close</span><span class="hl-1">(</span><span class="hl-10">1011</span><span class="hl-1">, </span><span class="hl-2">&#39;connection lost&#39;</span><span class="hl-1">);</span><br/><span class="hl-1">			}</span><br/><span class="hl-1">		})();</span><br/><span class="hl-1">		</span><span class="hl-4">return</span><span class="hl-1"> </span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">Response</span><span class="hl-1">(</span><span class="hl-6">null</span><span class="hl-1">, { </span><span class="hl-5">status:</span><span class="hl-1"> </span><span class="hl-10">101</span><span class="hl-1">, </span><span class="hl-5">webSocket:</span><span class="hl-1"> </span><span class="hl-5">client</span><span class="hl-1"> });</span><br/><span class="hl-1">	}</span><br/><span class="hl-1">};</span>
+</code><button type="button">Copy</button></pre>
+
+<p>In the page, xterm.js wires to the same socket:</p>
+<pre><code class="typescript"><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">ws</span><span class="hl-1"> = </span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">WebSocket</span><span class="hl-1">(</span><span class="hl-2">&#39;wss://ops.example.com/terminal&#39;</span><span class="hl-1">);</span><br/><span class="hl-5">ws</span><span class="hl-1">.</span><span class="hl-5">binaryType</span><span class="hl-1"> = </span><span class="hl-2">&#39;arraybuffer&#39;</span><span class="hl-1">;</span><br/><span class="hl-5">ws</span><span class="hl-1">.</span><span class="hl-0">onmessage</span><span class="hl-1"> = ({ </span><span class="hl-5">data</span><span class="hl-1"> }) </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-5">term</span><span class="hl-1">.</span><span class="hl-0">write</span><span class="hl-1">(</span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">Uint8Array</span><span class="hl-1">(</span><span class="hl-5">data</span><span class="hl-1">));</span><br/><span class="hl-5">term</span><span class="hl-1">.</span><span class="hl-0">onData</span><span class="hl-1">((</span><span class="hl-5">keys</span><span class="hl-1">) </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-5">ws</span><span class="hl-1">.</span><span class="hl-0">send</span><span class="hl-1">(</span><span class="hl-6">new</span><span class="hl-1"> </span><span class="hl-0">TextEncoder</span><span class="hl-1">().</span><span class="hl-0">encode</span><span class="hl-1">(</span><span class="hl-5">keys</span><span class="hl-1">)));</span><br/><span class="hl-5">term</span><span class="hl-1">.</span><span class="hl-0">onResize</span><span class="hl-1">(({ </span><span class="hl-5">cols</span><span class="hl-1">, </span><span class="hl-5">rows</span><span class="hl-1"> }) </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-5">ws</span><span class="hl-1">.</span><span class="hl-0">send</span><span class="hl-1">(</span><span class="hl-8">JSON</span><span class="hl-1">.</span><span class="hl-0">stringify</span><span class="hl-1">({ </span><span class="hl-5">cols</span><span class="hl-1">, </span><span class="hl-5">rows</span><span class="hl-1"> })));</span>
+</code><button type="button">Copy</button></pre>
+
+<h3 id="terminal-settings" class="tsd-anchor-link">Terminal Settings<a href="#terminal-settings" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>pty: true</code> requests an 80x24 <code>xterm-256color</code> terminal. An object sets any of:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>term</code></td>
+<td><code>xterm-256color</code></td>
+<td>the <code>TERM</code> value remote programs see</td>
+</tr>
+<tr>
+<td><code>cols</code>, <code>rows</code></td>
+<td>80, 24</td>
+<td>size in character cells</td>
+</tr>
+<tr>
+<td><code>width</code>, <code>height</code></td>
+<td>0</td>
+<td>size in pixels; 0 leaves it unspecified</td>
+</tr>
+<tr>
+<td><code>modes</code></td>
+<td>none</td>
+<td>terminal modes by POSIX termios name, e.g. <code>{ ECHO: 0, IUTF8: 1 }</code>; others keep defaults</td>
+</tr>
+</tbody>
+</table>
+<p>Sizes and mode values are uint32 on the wire, so anything but an integer from 0 to 4294967295
+throws a <code>ProtocolError</code> before a request is sent. <code>TerminalMode</code> (from <code>edgeport/ssh</code>) lists the
+modes and their opcodes: RFC 4254 section 8, plus <code>IUTF8</code> from RFC 8160. Control characters
+(<code>VINTR</code>, <code>VERASE</code>, ...) take a character code, with 255 disabling one; flags take 0 or 1;
+<code>TTY_OP_ISPEED</code> and <code>TTY_OP_OSPEED</code> take a baud rate.</p>
+<h3 id="what-goes-over-the-wire" class="tsd-anchor-link">What Goes Over the Wire<a href="#what-goes-over-the-wire" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li><code>pty</code> sends a <code>pty-req</code> channel request (RFC 4254 section 6.2) and waits for the reply before
+the <code>shell</code> or <code>exec</code> request. If either request is rejected, or a setting is out of range, the
+channel is closed before the error is thrown.</li>
+<li><code>resize</code> sends a <code>window-change</code> request (section 6.7). It does not wait for a reply, and it
+sends nothing once the channel is closing: OpenSSH drops the whole connection when a request
+names a channel it has already freed.</li>
+<li>On a pseudo-terminal the remote program writes its errors to the terminal too, so they arrive
+on <code>stdout</code> and <code>stderr</code> stays empty.</li>
+<li><code>execStream(command, { pty })</code> runs one command on a terminal, like <code>ssh -t host command</code>:</li>
+</ul>
+<pre><code class="typescript"><span class="hl-6">await using</span><span class="hl-1"> </span><span class="hl-8">top</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">ssh</span><span class="hl-1">.</span><span class="hl-0">execStream</span><span class="hl-1">(</span><span class="hl-2">&#39;top&#39;</span><span class="hl-1">, {</span><br/><span class="hl-1">	</span><span class="hl-5">pty:</span><span class="hl-1"> { </span><span class="hl-5">term:</span><span class="hl-1"> </span><span class="hl-2">&#39;xterm&#39;</span><span class="hl-1">, </span><span class="hl-5">cols:</span><span class="hl-1"> </span><span class="hl-10">120</span><span class="hl-1">, </span><span class="hl-5">rows:</span><span class="hl-1"> </span><span class="hl-10">40</span><span class="hl-1">, </span><span class="hl-5">modes:</span><span class="hl-1"> { </span><span class="hl-5">IUTF8:</span><span class="hl-1"> </span><span class="hl-10">1</span><span class="hl-1"> } }</span><br/><span class="hl-1">});</span>
+</code><button type="button">Copy</button></pre>
+
+<p><strong>Use case:</strong> a web console for the servers you operate, without exposing SSH to the browser or
+running a separate bastion.</p>
 <h2 id="ci-observability" class="tsd-anchor-link">CI / Observability<a href="#ci-observability" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> Syslog + SMTP + IMAP, <a href="../media/ci.spec.ts"><code>ci.spec.ts</code></a></p>
-<h3 id="prerequisites-2" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-2" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-3" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-3" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>Syslog collector</strong> <code>SIEM</code>: ingests the RFC 5424 logs (TLS on 6514).</li>
 <li><strong>SMTP + IMAP</strong> <code>SMTP</code> + <code>SMTP_USER</code>/<code>SMTP_PW</code>, alerting to <code>ONCALL</code>: sends and verifies the alert email.</li>
@@ -355,7 +449,7 @@ over SMTP, confirmed to land via IMAP. Ingestion + parsing + downstream notifica
 <p><strong>Use case:</strong> shipping Worker logs to a SIEM/collector and alerting on errors.</p>
 <h2 id="realtime-chat" class="tsd-anchor-link">Realtime Chat<a href="#realtime-chat" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> WebSocket + NATS + LDAP + MQTT, <a href="../media/chat.spec.ts"><code>chat.spec.ts</code></a></p>
-<h3 id="prerequisites-3" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-3" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-4" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-4" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>Directory</strong> <code>LDAP</code> (+ a user DN/password at runtime); the login gate.</li>
 <li><strong>NATS</strong> <code>NATS</code> + <code>NATS_TOKEN</code>; message routing with queue groups.</li>
@@ -372,7 +466,7 @@ fan-out, and track presence with an MQTT <strong>Last Will</strong> that fires o
 <p><strong>Use case:</strong> authenticated realtime messaging with horizontal fan-out and presence.</p>
 <h2 id="resilience-recovery" class="tsd-anchor-link">Resilience &amp; Recovery<a href="#resilience-recovery" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> NATS (JetStream) + MQTT + Syslog, <a href="../media/recovery.spec.ts"><code>recovery.spec.ts</code></a></p>
-<h3 id="prerequisites-4" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-4" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-5" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-5" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>NATS with JetStream</strong> <code>NATS</code> + <code>NATS_TOKEN</code>; the server must be started with <code>-js</code>.</li>
 <li><strong>MQTT broker</strong> <code>BROKER</code>; with persistence enabled for <code>cleanSession: false</code> drains.</li>
@@ -393,7 +487,7 @@ and are fully asserted.</p>
 <p><strong>Use case:</strong> at-least-once pipelines that must survive disconnects without losing messages.</p>
 <h2 id="device-fleet-management" class="tsd-anchor-link">Device Fleet Management<a href="#device-fleet-management" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> SSH + SFTP + MQTT + Syslog, <a href="../media/recovery-agent.spec.ts"><code>recovery-agent.spec.ts</code></a></p>
-<h3 id="prerequisites-5" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-5" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-6" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-6" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>MQTT broker</strong> <code>BROKER</code>; device telemetry + Last Will.</li>
 <li><strong>SSH/SFTP host</strong> <code>deviceHost</code> + <strong>private key</strong> <code>SSH_KEY</code>; the device the operator reaches.</li>
@@ -409,7 +503,7 @@ restarts; the device's Syslog confirms.</p>
 <p><strong>Use case:</strong> remote device/firmware management and health monitoring.</p>
 <h2 id="hl7-integration-engine" class="tsd-anchor-link">HL7 Integration Engine<a href="#hl7-integration-engine" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> FTP + SFTP + MQTT + STOMP + Syslog, <a href="../media/healthcare.spec.ts"><code>healthcare.spec.ts</code></a></p>
-<h3 id="prerequisites-6" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-6" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-7" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-7" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>FTP server</strong> <code>FTP</code> (+ username/password at runtime); the lab drop zone.</li>
 <li><strong>MQTT broker</strong> <code>BROKER</code> and <strong>STOMP broker</strong> <code>MQ</code> + <code>MQ_USER</code>/<code>MQ_PASS</code>; the two downstream consumers.</li>
@@ -430,7 +524,7 @@ control channel's TLS session), so plain <code>edgeport/ftp</code> is used - not
 <p><strong>Use case:</strong> transactional message routing with delivery acks and a full audit trail.</p>
 <h2 id="mainframe-nightly-batch" class="tsd-anchor-link">Mainframe Nightly Batch<a href="#mainframe-nightly-batch" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> FTP + SFTP + Syslog + SMTP, <a href="../media/mainframe.spec.ts"><code>mainframe.spec.ts</code></a></p>
-<h3 id="prerequisites-7" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-7" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-8" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-8" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>Landing FTP</strong> <code>LANDING</code> and <strong>secure SFTP</strong> <code>DR</code> (+ username/password at runtime); the insecure-in / secure-out legs.</li>
 <li><strong>Syslog collector</strong> <code>SIEM</code> and <strong>SMTP</strong> <code>SMTP</code> + <code>SMTP_USER</code>/<code>SMTP_PW</code> to <code>OPS</code>; per-leg audit + the job-summary email.</li>
@@ -453,7 +547,7 @@ mode.</p>
 <p><strong>Use case:</strong> legacy ERP/mainframe file exchange bridged to modern secure transfer.</p>
 <h2 id="passive-ftp-monitoring" class="tsd-anchor-link">Passive-FTP Monitoring<a href="#passive-ftp-monitoring" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> FTP + Syslog + SMTP, <a href="../media/monitoring.spec.ts"><code>monitoring.spec.ts</code></a></p>
-<h3 id="prerequisites-8" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-8" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-9" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-9" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>FTP server</strong> <code>FTP</code> (+ username/password at runtime); passive mode, ports 21 + a passive range.</li>
 <li><strong>Syslog collector</strong> <code>SIEM</code> and <strong>SMTP</strong> <code>SMTP</code> + <code>SMTP_USER</code>/<code>SMTP_PW</code> to <code>ONCALL</code>; failure audit + alert.</li>
@@ -471,7 +565,7 @@ continue an upload and <code>get(path, { offset })</code> to fetch just the tail
 <p><strong>Use case:</strong> monitoring and alerting for passive-FTP-behind-NAT deployments.</p>
 <h2 id="scheduled-reports" class="tsd-anchor-link">Scheduled Reports<a href="#scheduled-reports" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> SSH + SFTP + SMTP + Syslog, <a href="../media/report.spec.ts"><code>report.spec.ts</code></a></p>
-<h3 id="prerequisites-9" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-9" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-10" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-10" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>SSH/SFTP host</strong> <code>BOX</code> + <strong>private key</strong> <code>SSH_KEY</code>; runs and serves the report.</li>
 <li><strong>SMTP</strong> <code>SMTP</code> to <code>ONCALL</code>/<code>STAKEHOLDERS</code>; distributes the report (attachment) and failure alerts.</li>
@@ -486,7 +580,7 @@ attachment, logs the run to Syslog, and alerts on failure.</p>
 <p><strong>Use case:</strong> ops/reporting cron jobs that generate, fetch, and distribute artifacts.</p>
 <h2 id="transactional-messaging" class="tsd-anchor-link">Transactional Messaging<a href="#transactional-messaging" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> STOMP + MQTT + NATS + Syslog, <a href="../media/messaging.spec.ts"><code>messaging.spec.ts</code></a></p>
-<h3 id="prerequisites-10" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-10" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-11" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-11" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>STOMP broker</strong> <code>MQ</code> + <code>MQ_USER</code>/<code>MQ_PASS</code>; the transactional producer/consumer (ActiveMQ/RabbitMQ).</li>
 <li><strong>MQTT broker</strong> <code>BROKER</code> and <strong>NATS</strong> <code>NATS</code> + <code>NATS_TOKEN</code>; the bridged downstream consumers.</li>
@@ -502,7 +596,7 @@ application level, since the brokers are separate - to MQTT and NATS subscribers
 <p><strong>Use case:</strong> transactional pipelines whose events must reach heterogeneous consumers.</p>
 <h2 id="centralized-authentication" class="tsd-anchor-link">Centralized Authentication<a href="#centralized-authentication" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> LDAP + SSH + SFTP + Syslog, <a href="../media/auth.spec.ts"><code>auth.spec.ts</code></a></p>
-<h3 id="prerequisites-11" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-11" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-12" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-12" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>Directory</strong> <code>LDAP</code> + <code>SVC_DN</code>/<code>SVC_PW</code>; identity + group membership (with <code>ou=people</code> / <code>ou=groups</code>).</li>
 <li><strong>SSH/SFTP host</strong> <code>BOX</code> + <strong>private key</strong> <code>SSH_KEY</code>; the gated action target.</li>
@@ -522,7 +616,7 @@ The edgeport LDAP module is bind+search, so access changes are shown via seeded 
 <p><strong>Use case:</strong> centralized, audited authorization for a fleet of hosts.</p>
 <h2 id="notification-fan-out" class="tsd-anchor-link">Notification Fan-Out<a href="#notification-fan-out" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> NATS + WebSocket + MQTT + STOMP + Syslog, <a href="../media/notifications.spec.ts"><code>notifications.spec.ts</code></a></p>
-<h3 id="prerequisites-12" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-12" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-13" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-13" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>NATS</strong> <code>NATS</code> + <code>NATS_TOKEN</code>; the notification core.</li>
 <li><strong>WebSocket gateway</strong> <code>GW</code>, <strong>MQTT broker</strong> <code>BROKER</code>, <strong>STOMP broker</strong> <code>MQ</code> + <code>MQ_USER</code>/<code>MQ_PASS</code>; the three fan-out transports.</li>
@@ -538,7 +632,7 @@ a slow consumer on one transport does not stall the others.</p>
 <p><strong>Use case:</strong> product notification hubs delivering one event to heterogeneous clients.</p>
 <h2 id="credential-protecting-gateway" class="tsd-anchor-link">Credential-Protecting Gateway<a href="#credential-protecting-gateway" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> LDAPS + SSH + SFTP + Syslog, <a href="../media/credentials.spec.ts"><code>credentials.spec.ts</code></a></p>
-<h3 id="prerequisites-13" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-13" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-14" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-14" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>LDAPS directory</strong> <code>LDAP</code> + <code>SVC_DN</code>/<code>SVC_PW</code>; connect via <code>edgeport/ldaps</code> (TLS on 636); the server cert must chain to a CA the runtime trusts.</li>
 <li><strong>SSH/SFTP host</strong> <code>BOX</code> + <strong>private key</strong> <code>SSH_KEY</code>; the gated action target.</li>
@@ -561,7 +655,7 @@ not testable locally - the recipe asserts the fail-closed gate and no-downgrade 
 <p><strong>Use case:</strong> an identity gateway where credentials must never traverse an unverified channel.</p>
 <h2 id="certificate-lifecycle" class="tsd-anchor-link">Certificate Lifecycle<a href="#certificate-lifecycle" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> LDAPS + Syslog + SMTP, <a href="../media/certificates.spec.ts"><code>certificates.spec.ts</code></a></p>
-<h3 id="prerequisites-14" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-14" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-15" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-15" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>LDAPS directory</strong> <code>LDAP</code> + <code>SVC_DN</code>/<code>SVC_PW</code>; <code>edgeport/ldaps</code> on 636; the monitored server certificate.</li>
 <li><strong>Syslog collector</strong> <code>SIEM</code> and <strong>SMTP</strong> <code>SMTP</code> to <code>ONCALL</code>; cert-failure audit + alert.</li>
@@ -583,7 +677,7 @@ fail-closed -&gt; alert + audit path.</p>
 <p><strong>Use case:</strong> detecting and alerting on directory-certificate expiry/rotation failures.</p>
 <h2 id="carrier-sms-delivery" class="tsd-anchor-link">Carrier SMS Delivery<a href="#carrier-sms-delivery" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> SMPP + SMS-over-email (SMTP) + Syslog + util, <a href="../media/sms.spec.ts"><code>sms.spec.ts</code></a></p>
-<h3 id="prerequisites-15" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-15" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-16" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-16" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>SMSC</strong> <code>SMSC</code> + <code>SMPP_SYSTEM_ID</code>/<code>SMPP_PW</code>: an SMPP v3.4 SMSC (a carrier/aggregator, or a simulator) reachable on 2775.</li>
 <li><strong>SMTP</strong> <code>SMTP</code> + <code>SMTP_USER</code>/<code>SMTP_PW</code>: the email-to-SMS fallback path.</li>
@@ -609,7 +703,7 @@ auditing every step to the syslog readback sink.</p>
 email-to-SMS gateway, with delivery confirmation and a full audit trail.</p>
 <h2 id="sip-messaging-alerting" class="tsd-anchor-link">SIP Messaging &amp; Alerting<a href="#sip-messaging-alerting" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> SIP + Syslog, <a href="../media/sip.spec.ts"><code>sip.spec.ts</code></a></p>
-<h3 id="prerequisites-16" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-16" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-17" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-17" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>SIP server</strong> <code>SIP</code> + <code>SIP_USER</code>/<code>SIP_PW</code>: a SIP registrar/proxy on 5060 (Asterisk, FreeSWITCH, Kamailio, OpenSIPS, or a cloud SIP trunk) that routes <code>MESSAGE</code> between registered users.</li>
 <li><strong>Syslog collector</strong> <code>SIEM</code>: the audit trail.</li>
@@ -637,7 +731,7 @@ and SIP trunks from a Worker.</p>
 <hr>
 <h2 id="dns-recovery-agent" class="tsd-anchor-link">DNS Recovery Agent<a href="#dns-recovery-agent" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> DNS + SSH + SMTP + Syslog, <a href="../media/dns-recovery.spec.ts"><code>dns-recovery.spec.ts</code></a></p>
-<h3 id="prerequisites-17" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-17" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-18" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-18" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>DNS resolver</strong> <code>DNS_RESOLVER</code>; discovers where the service lives (a non-Cloudflare resolver from a Worker).</li>
 <li><strong>SSH host</strong> <code>BOX</code> + <code>SSH_KEY</code>; the box the recovery command runs on.</li>
@@ -655,7 +749,7 @@ resolver.</p>
 <p><strong>Use case:</strong> unattended DNS-driven service recovery with an audited paper trail and an ops email.</p>
 <h2 id="xmpp-chatops-bot" class="tsd-anchor-link">XMPP ChatOps Bot<a href="#xmpp-chatops-bot" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> XMPP + SSH + Syslog + SMTP, <a href="../media/chatops.spec.ts"><code>chatops.spec.ts</code></a></p>
-<h3 id="prerequisites-18" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-18" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-19" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-19" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>XMPP account</strong> <code>XMPP_JID</code> + <code>XMPP_PW</code>; the bot's identity.</li>
 <li><strong>SSH host</strong> <code>BOX</code> + <code>SSH_KEY</code>; where commands run.</li>
@@ -673,7 +767,7 @@ DO alive ~15 min).</p>
 <p><strong>Use case:</strong> authenticated chat-driven operations with an audit trail and failure escalation.</p>
 <h2 id="irc-noc-alert-bridge" class="tsd-anchor-link">IRC NOC Alert Bridge<a href="#irc-noc-alert-bridge" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> IRC + DNS + SMTP + Syslog, <a href="../media/noc-alerts.spec.ts"><code>noc-alerts.spec.ts</code></a></p>
-<h3 id="prerequisites-19" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-19" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-20" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-20" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>IRC server</strong> <code>IRC</code> + <code>IRC_NICK</code>; the ops channel the bridge posts to.</li>
 <li><strong>DNS resolver</strong> <code>DNS_RESOLVER</code>; discovers the endpoint to check.</li>
@@ -689,7 +783,7 @@ Syslog, and email a digest over SMTP.</p>
 
 <p><strong>Use case:</strong> DNS-driven service monitoring fanned out to a chat channel, an audit log, and email.</p>
 <h2 id="idempotent-webhook-fan-out" class="tsd-anchor-link">Idempotent Webhook Fan-Out<a href="#idempotent-webhook-fan-out" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<h3 id="prerequisites-20" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-20" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="prerequisites-21" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-21" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li><strong>Redis</strong> <code>REDIS</code> + <code>REDIS_PW</code>; the shared dedupe key, job queue, and fan-out channel.</li>
 <li><strong>DNS resolver</strong> <code>DNS_RESOLVER</code>; discovers the downstream target the job is sent to.</li>
@@ -784,82 +878,88 @@ signaling + pager-mode MESSAGE path.</li>
 <li>
 <ul>
 <li><a href="#prerequisites-1"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#browser-terminal"><span>Browser <wbr/>Terminal</span></a></li>
+<li>
+<ul>
+<li><a href="#prerequisites-2"><span>Prerequisites</span></a></li>
+<li><a href="#terminal-settings"><span>Terminal <wbr/>Settings</span></a></li>
+<li><a href="#what-goes-over-the-wire"><span>What <wbr/>Goes <wbr/>Over the <wbr/>Wire</span></a></li></ul></li>
 <li><a href="#ci-observability"><span>CI / <wbr/>Observability</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-2"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-3"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#realtime-chat"><span>Realtime <wbr/>Chat</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-3"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-4"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#resilience-recovery"><span>Resilience &amp; <wbr/>Recovery</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-4"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-5"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#device-fleet-management"><span>Device <wbr/>Fleet <wbr/>Management</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-5"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-6"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#hl7-integration-engine"><span>HL7 <wbr/>Integration <wbr/>Engine</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-6"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-7"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#mainframe-nightly-batch"><span>Mainframe <wbr/>Nightly <wbr/>Batch</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-7"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-8"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#passive-ftp-monitoring"><span>Passive-<wbr/>FTP <wbr/>Monitoring</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-8"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-9"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#scheduled-reports"><span>Scheduled <wbr/>Reports</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-9"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-10"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#transactional-messaging"><span>Transactional <wbr/>Messaging</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-10"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-11"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#centralized-authentication"><span>Centralized <wbr/>Authentication</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-11"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-12"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#notification-fan-out"><span>Notification <wbr/>Fan-<wbr/>Out</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-12"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-13"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#credential-protecting-gateway"><span>Credential-<wbr/>Protecting <wbr/>Gateway</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-13"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-14"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#certificate-lifecycle"><span>Certificate <wbr/>Lifecycle</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-14"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-15"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#carrier-sms-delivery"><span>Carrier <wbr/>SMS <wbr/>Delivery</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-15"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-16"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#sip-messaging-alerting"><span>SIP <wbr/>Messaging &amp; <wbr/>Alerting</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-16"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-17"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#dns-recovery-agent"><span>DNS <wbr/>Recovery <wbr/>Agent</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-17"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-18"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#xmpp-chatops-bot"><span>XMPP <wbr/>Chat<wbr/>Ops <wbr/>Bot</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-18"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-19"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#irc-noc-alert-bridge"><span>IRC <wbr/>NOC <wbr/>Alert <wbr/>Bridge</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-19"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-20"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#idempotent-webhook-fan-out"><span>Idempotent <wbr/>Webhook <wbr/>Fan-<wbr/>Out</span></a></li>
 <li>
 <ul>
-<li><a href="#prerequisites-20"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#prerequisites-21"><span>Prerequisites</span></a></li></ul></li>
 <li><a href="#reading-ssh-channel-output"><span>Reading <wbr/>SSH <wbr/>Channel <wbr/>Output</span></a></li>
 <li><a href="#notes-on-test-infrastructure"><span>Notes on <wbr/>Test <wbr/>Infrastructure</span></a></li></ul></div></details></div>
 <div class="site-menu">
