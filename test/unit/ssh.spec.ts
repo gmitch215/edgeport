@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { authenticate, type PacketTransport } from '../../src/auth';
 import { Msg } from '../../src/constants';
 import { AuthError, ConnectionError, ProtocolError } from '../../src/core/errors';
@@ -21,9 +21,16 @@ import {
 	parseKexInit
 } from '../../src/kex';
 import { sudo, sudoExec } from '../../src/ssh';
-import { SshConnection, type ChannelExit } from '../../src/ssh/connection';
+import { SshConnection, type ChannelExit, type SshTerminalModes } from '../../src/ssh/connection';
 import * as sshIndex from '../../src/ssh/index';
-import { Session, type SshChannelHandle, type SshSession } from '../../src/ssh/index';
+import {
+	Session,
+	type ExecResult,
+	type SshChannelHandle,
+	type SshSession,
+	type SshTerminalHandle,
+	type SshTerminalSession
+} from '../../src/ssh/index';
 import { assertSafeDeletePath, shellQuote } from '../../src/ssh/shell-quote';
 import { SshTransport } from '../../src/ssh/transport/transport';
 import { SshReader, SshWriter, toMpintBody } from '../../src/wire';
@@ -622,7 +629,7 @@ function stubChannel(opts: {
 	stdout?: Uint8Array;
 	stderr?: Uint8Array;
 	exit?: ChannelExit;
-}): SshChannelHandle & { writes: Uint8Array[]; eofCalled: boolean; closeCalled: boolean } {
+}): SshTerminalHandle & { writes: Uint8Array[]; eofCalled: boolean; closeCalled: boolean } {
 	const writes: Uint8Array[] = [];
 	const oneChunk = (data?: Uint8Array) =>
 		new ReadableStream<Uint8Array>({
@@ -644,6 +651,7 @@ function stubChannel(opts: {
 		async eof() {
 			handle.eofCalled = true;
 		},
+		async resize() {},
 		async close() {
 			handle.closeCalled = true;
 		},
@@ -655,7 +663,9 @@ function stubChannel(opts: {
 // === sudo (was test/unit/ssh-sudo.spec.ts) ===
 
 // a fake session capturing the execStream command and handing back a stub channel
-function fakeSession(channel: ReturnType<typeof stubChannel>): SshSession & { commands: string[] } {
+function fakeSession(
+	channel: ReturnType<typeof stubChannel>
+): SshTerminalSession & { commands: string[] } {
 	const commands: string[] = [];
 	const session = {
 		commands,
@@ -679,7 +689,7 @@ function fakeSession(channel: ReturnType<typeof stubChannel>): SshSession & { co
 		close: async () => {},
 		[Symbol.asyncDispose]: async () => {}
 	};
-	return session as unknown as SshSession & { commands: string[] };
+	return session as unknown as SshTerminalSession & { commands: string[] };
 }
 
 describe('sudo', () => {
@@ -1395,6 +1405,305 @@ describe('SshChannel close handshake (RFC 4254 5.3)', () => {
 		}
 		// 5 channels, one close each - never a duplicate that would drop the connection
 		expect(countCloses(t.sent)).toBe(5);
+	});
+});
+
+// a client CHANNEL_REQUEST: header fields plus a reader positioned at the type-specific data
+function parseRequest(p: Uint8Array) {
+	const r = new SshReader(p);
+	r.byte();
+	return { recipient: r.uint32(), type: r.stringUtf8(), wantReply: r.boolean(), r };
+}
+
+const requestsIn = (sent: Uint8Array[]) =>
+	sent.filter((p) => p[0] === Msg.CHANNEL_REQUEST).map(parseRequest);
+
+// a FakeTransport that answers like a server: confirms every CHANNEL_OPEN (remote id = local id
+// + 1000) and replies to each want_reply request with SUCCESS, or FAILURE for `reject`ed types
+function answeringTransport(reject: string[] = []): FakeTransport {
+	const t = new FakeTransport();
+	const answer = (p: Uint8Array) => {
+		t.sent.push(p);
+		if (p[0] === Msg.CHANNEL_OPEN) {
+			const local = localIdOf(p);
+			t.inject(channelOpenConfirmation(local, local + 1000));
+		} else if (p[0] === Msg.CHANNEL_REQUEST) {
+			const req = parseRequest(p);
+			if (!req.wantReply) return Promise.resolve();
+			const type = reject.includes(req.type) ? Msg.CHANNEL_FAILURE : Msg.CHANNEL_SUCCESS;
+			t.inject(
+				new SshWriter()
+					.byte(type)
+					.uint32(req.recipient - 1000)
+					.bytes()
+			);
+		}
+		return Promise.resolve();
+	};
+	t.send = answer;
+	t.sendData = answer;
+	return t;
+}
+
+const sessionOver = (t: FakeTransport) =>
+	new Session(new SshConnection(t as unknown as SshTransport));
+
+// the recipients of the CHANNEL_CLOSE packets a client sent
+const closesIn = (sent: Uint8Array[]) =>
+	sent
+		.filter((p) => p[0] === Msg.CHANNEL_CLOSE)
+		.map((p) => {
+			const r = new SshReader(p);
+			r.byte();
+			return r.uint32();
+		});
+
+// an SshSession written against 1.1.0, before the pty options: a decorator that logs the
+// commands it starts and forwards everything to the session it wraps. Its shell() and
+// execStream() take no options and return plain channel handles, as they did then
+class LoggingSession implements SshSession {
+	readonly log: string[] = [];
+	constructor(private readonly inner: SshSession) {}
+	exec(command: string): Promise<ExecResult> {
+		this.log.push(command);
+		return this.inner.exec(command);
+	}
+	shell(): Promise<SshChannelHandle> {
+		return this.inner.shell();
+	}
+	execStream(command: string): Promise<SshChannelHandle> {
+		this.log.push(command);
+		return this.inner.execStream(command);
+	}
+	subsystem(name: string): Promise<SshChannelHandle> {
+		return this.inner.subsystem(name);
+	}
+	forwardOut(host: string, port: number): Promise<SshChannelHandle> {
+		return this.inner.forwardOut(host, port);
+	}
+	rekey(): Promise<void> {
+		return this.inner.rekey();
+	}
+	run(...args: Parameters<SshSession['run']>) {
+		return this.inner.run(...args);
+	}
+	test(...args: Parameters<SshSession['test']>) {
+		return this.inner.test(...args);
+	}
+	exists(...args: Parameters<SshSession['exists']>) {
+		return this.inner.exists(...args);
+	}
+	mkdirp(...args: Parameters<SshSession['mkdirp']>) {
+		return this.inner.mkdirp(...args);
+	}
+	rm(...args: Parameters<SshSession['rm']>) {
+		return this.inner.rm(...args);
+	}
+	chmod(...args: Parameters<SshSession['chmod']>) {
+		return this.inner.chmod(...args);
+	}
+	stat(...args: Parameters<SshSession['stat']>) {
+		return this.inner.stat(...args);
+	}
+	df(...args: Parameters<SshSession['df']>) {
+		return this.inner.df(...args);
+	}
+	which(...args: Parameters<SshSession['which']>) {
+		return this.inner.which(...args);
+	}
+	readTextFile(...args: Parameters<SshSession['readTextFile']>) {
+		return this.inner.readTextFile(...args);
+	}
+	writeTextFile(...args: Parameters<SshSession['writeTextFile']>) {
+		return this.inner.writeTextFile(...args);
+	}
+	spawnDetached(...args: Parameters<SshSession['spawnDetached']>) {
+		return this.inner.spawnDetached(...args);
+	}
+	close(): Promise<void> {
+		return this.inner.close();
+	}
+	[Symbol.asyncDispose](): Promise<void> {
+		return this.close();
+	}
+}
+
+describe('pseudo-terminal (RFC 4254 6.2 pty-req, 6.7 window-change)', () => {
+	it('shell() with no options sends only the shell request (no pty)', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell();
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['shell']);
+	});
+
+	it('pty: false requests no pty', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({ pty: false });
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['shell']);
+	});
+
+	it('pty: true sends pty-req with the defaults before shell, wanting a reply', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({ pty: true });
+		const [pty, shell] = requestsIn(t.sent);
+		expect(pty!.type).toBe('pty-req');
+		expect(pty!.wantReply).toBe(true);
+		expect(pty!.recipient).toBe(1000);
+		expect(pty!.r.stringUtf8()).toBe('xterm-256color');
+		expect([pty!.r.uint32(), pty!.r.uint32(), pty!.r.uint32(), pty!.r.uint32()]).toEqual([
+			80, 24, 0, 0
+		]);
+		expect(toHex(pty!.r.string())).toBe('00'); // no modes: just TTY_OP_END
+		expect(pty!.r.remaining).toBe(0);
+		expect(shell!.type).toBe('shell');
+	});
+
+	it('encodes custom term, size, pixels, and modes (opcode order, uint32 args)', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({
+			pty: {
+				term: 'vt100',
+				cols: 132,
+				rows: 43,
+				width: 1056,
+				height: 688,
+				modes: { ECHO: 0, IUTF8: 1, TTY_OP_OSPEED: 38400 }
+			}
+		});
+		const pty = requestsIn(t.sent)[0]!;
+		expect(pty.r.stringUtf8()).toBe('vt100');
+		expect([pty.r.uint32(), pty.r.uint32(), pty.r.uint32(), pty.r.uint32()]).toEqual([
+			132, 43, 1056, 688
+		]);
+		// IUTF8(42)=1, ECHO(53)=0, TTY_OP_OSPEED(129)=38400, TTY_OP_END
+		expect(toHex(pty.r.string())).toBe('2a00000001' + '3500000000' + '8100009600' + '00');
+	});
+
+	it('fills unset pty fields with the defaults', async () => {
+		const t = answeringTransport();
+		await sessionOver(t).shell({ pty: { cols: 100 } });
+		const pty = requestsIn(t.sent)[0]!;
+		expect(pty.r.stringUtf8()).toBe('xterm-256color');
+		expect([pty.r.uint32(), pty.r.uint32()]).toEqual([100, 24]);
+	});
+
+	it('execStream sends pty-req before exec when pty is set, and only exec otherwise', async () => {
+		const t = answeringTransport();
+		const s = sessionOver(t);
+		await s.execStream('top', { pty: { rows: 50 } });
+		await s.execStream('cat');
+		const reqs = requestsIn(t.sent);
+		expect(reqs.map((q) => q.type)).toEqual(['pty-req', 'exec', 'exec']);
+		expect(reqs[1]!.r.stringUtf8()).toBe('top');
+		expect(reqs[2]!.r.stringUtf8()).toBe('cat');
+	});
+
+	it('a rejected pty-req throws ProtocolError, never starts the shell, and closes the channel', async () => {
+		const t = answeringTransport(['pty-req']);
+		await expect(sessionOver(t).shell({ pty: true })).rejects.toBeInstanceOf(ProtocolError);
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req']);
+		expect(closesIn(t.sent)).toEqual([1000]);
+	});
+
+	it('closes the channel when the shell or exec request is rejected', async () => {
+		const shellRejected = answeringTransport(['shell']);
+		const s = sessionOver(shellRejected);
+		await expect(s.shell({ pty: true })).rejects.toBeInstanceOf(ProtocolError);
+		await expect(s.shell()).rejects.toBeInstanceOf(ProtocolError);
+		expect(closesIn(shellRejected.sent)).toEqual([1000, 1001]);
+
+		const execRejected = answeringTransport(['exec']);
+		await expect(sessionOver(execRejected).execStream('top', { pty: true })).rejects.toBeInstanceOf(
+			ProtocolError
+		);
+		expect(closesIn(execRejected.sent)).toEqual([1000]);
+	});
+
+	it('types shell() and execStream(command) without resize, and their pty forms with it', () => {
+		// checked by tsc: each @ts-expect-error fails the build if that overload gains resize
+		const calls = async (s: SshTerminalSession) => {
+			// @ts-expect-error a shell opened without options has no terminal to resize
+			await (await s.shell()).resize(80, 24);
+			// @ts-expect-error nor has a command started without options
+			await (await s.execStream('cat')).resize(80, 24);
+			await (await s.shell({ pty: true })).resize(80, 24);
+			await (await s.execStream('top', { pty: { rows: 50 } })).resize(80, 24);
+		};
+		expect(calls).toBeTypeOf('function');
+	});
+
+	it('still accepts an SshSession implementation written against 1.1.0', async () => {
+		// checked by tsc: LoggingSession implements SshSession with the 1.1.0 shell() and
+		// execStream(command), so SshSession itself must not gain the pty overloads
+		expectTypeOf<LoggingSession>().toExtend<SshSession>();
+		expectTypeOf<LoggingSession>().not.toExtend<SshTerminalSession>();
+		expectTypeOf<Session>().toExtend<SshTerminalSession>();
+		expectTypeOf(sshIndex.connect).returns.resolves.toEqualTypeOf<SshTerminalSession>();
+
+		// and it still works where an SshSession is taken
+		const ch = stubChannel({ stdout: enc.encode('root\n') });
+		const logged = new LoggingSession(fakeSession(ch));
+		const result = await sudo(logged, 'whoami', { password: 'hunter2' });
+		expect(logged.log).toEqual(["sudo -S -p '' whoami"]);
+		expect(dec.decode(result.stdout)).toBe('root\n');
+	});
+
+	it('resize sends window-change without wanting a reply', async () => {
+		const t = answeringTransport();
+		const sh = await sessionOver(t).shell({ pty: true });
+		await sh.resize(120, 40, 960, 640);
+		await sh.resize(100, 30);
+		const [, , first, second] = requestsIn(t.sent);
+		expect(first!.type).toBe('window-change');
+		expect(first!.wantReply).toBe(false);
+		expect(first!.recipient).toBe(1000);
+		const size = (q: typeof first) => [q!.r.uint32(), q!.r.uint32(), q!.r.uint32(), q!.r.uint32()];
+		expect(size(first)).toEqual([120, 40, 960, 640]);
+		expect(first!.r.remaining).toBe(0);
+		expect(size(second)).toEqual([100, 30, 0, 0]); // pixels default to 0
+	});
+
+	it('resize sends nothing once the channel is closing or closed', async () => {
+		const t = answeringTransport();
+		const sh = await sessionOver(t).shell({ pty: true });
+		await sh.close();
+		await sh.resize(100, 30);
+		t.inject(channelClosePacket(0));
+		await sh.exit;
+		await sh.resize(90, 20);
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req', 'shell']);
+	});
+
+	it.each([
+		['cols', { cols: -1 }],
+		['rows', { rows: 1.5 }],
+		['width', { width: Number.NaN }],
+		['height', { height: 2 ** 32 }]
+	])('rejects an out-of-range %s before any request, and closes the channel', async (name, pty) => {
+		const t = answeringTransport();
+		await expect(sessionOver(t).shell({ pty })).rejects.toThrow(
+			new RegExp(`${name} must be an integer`)
+		);
+		expect(requestsIn(t.sent)).toEqual([]);
+		expect(closesIn(t.sent)).toEqual([1000]);
+	});
+
+	it('rejects an unknown terminal mode or an out-of-range mode value', async () => {
+		const t = answeringTransport();
+		const s = sessionOver(t);
+		await expect(
+			s.shell({ pty: { modes: { NOPE: 1 } as unknown as SshTerminalModes } })
+		).rejects.toThrow(/unknown terminal mode NOPE/);
+		await expect(s.shell({ pty: { modes: { ECHO: -1 } } })).rejects.toBeInstanceOf(ProtocolError);
+		expect(requestsIn(t.sent)).toEqual([]);
+		expect(closesIn(t.sent)).toEqual([1000, 1001]);
+	});
+
+	it('resize rejects an out-of-range size', async () => {
+		const t = answeringTransport();
+		const sh = await sessionOver(t).shell({ pty: true });
+		await expect(sh.resize(80, -24)).rejects.toThrow(/rows must be an integer/);
+		await expect(sh.resize(80, 24, 0.5)).rejects.toBeInstanceOf(ProtocolError);
+		expect(requestsIn(t.sent).map((q) => q.type)).toEqual(['pty-req', 'shell']);
 	});
 });
 
