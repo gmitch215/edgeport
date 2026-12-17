@@ -485,6 +485,29 @@ reconnect rather than a server-node kill - the message-continuity guarantees are
 and are fully asserted.</p>
 </blockquote>
 <p><strong>Use case:</strong> at-least-once pipelines that must survive disconnects without losing messages.</p>
+<h2 id="long-lived-ssh-in-a-durable-object" class="tsd-anchor-link">Long-Lived SSH in a Durable Object<a href="#long-lived-ssh-in-a-durable-object" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>An SSH session opened in a Worker lasts as long as the request that opened it. To keep one open
+for longer, such as a browser terminal that survives a page reload, hold it in a Durable Object
+and turn on keepalive:</p>
+<pre><code class="typescript"><span class="hl-3">// inside a Durable Object</span><br/><span class="hl-6">this</span><span class="hl-1">.</span><span class="hl-5">ssh</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">connect</span><span class="hl-1">({</span><br/><span class="hl-1">	</span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-6">this</span><span class="hl-1">.</span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">BOX</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">username:</span><span class="hl-1"> </span><span class="hl-2">&#39;deploy&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">privateKey:</span><span class="hl-1"> { </span><span class="hl-5">pem:</span><span class="hl-1"> </span><span class="hl-6">this</span><span class="hl-1">.</span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">SSH_KEY</span><span class="hl-1"> },</span><br/><span class="hl-1">	</span><span class="hl-5">keepaliveIntervalMs:</span><span class="hl-1"> </span><span class="hl-10">30_000</span><span class="hl-1">, </span><span class="hl-3">// one keepalive@openssh.com every 30 s</span><br/><span class="hl-1">	</span><span class="hl-5">keepaliveCountMax:</span><span class="hl-1"> </span><span class="hl-10">3</span><span class="hl-1"> </span><span class="hl-3">// closed after 3 intervals in a row with nothing from the server</span><br/><span class="hl-1">});</span>
+</code><button type="button">Copy</button></pre>
+
+<p><strong>Why the object stays in memory.</strong> A Durable Object with nothing to do is evicted after 70-140
+seconds. An open outbound socket postpones that, but each I/O operation only does so for up to 15
+minutes from when it starts, so an idle SSH session is dropped about 15 minutes after its last
+traffic. Every keepalive is new traffic, so with an interval well under 15 minutes the object, and
+the session with it, stays in memory until you close it or the server stops answering (see the
+<a href="https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/">Durable Object lifecycle</a>).</p>
+<p><strong>What it costs.</strong> A Durable Object is billed for duration, the wall-clock time it spends in
+memory on its full 128 MB allocation, whenever it is running or idle but unable to hibernate, and
+an open socket keeps it from hibernating. So the object is billed for as long as the session is
+open, and keepalive turns &quot;at most about 15 idle minutes&quot; into &quot;until you close it&quot;: one object
+held all day is 0.125 GB x 86,400 s = 10,800 GB-s (see
+<a href="https://developers.cloudflare.com/durable-objects/platform/pricing/">Durable Objects pricing</a>).
+Close sessions nobody is using, for example after a few idle minutes, instead of keeping them
+open indefinitely.</p>
+<p>Outside a Durable Object, keepalive still notices a server that has gone away and keeps NAT and
+firewall state alive, for the cost of a few bytes per interval.</p>
 <h2 id="device-fleet-management" class="tsd-anchor-link">Device Fleet Management<a href="#device-fleet-management" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><strong>Modules:</strong> SSH + SFTP + MQTT + Syslog, <a href="../media/recovery-agent.spec.ts"><code>recovery-agent.spec.ts</code></a></p>
 <h3 id="prerequisites-6" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-6" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
@@ -896,6 +919,7 @@ signaling + pager-mode MESSAGE path.</li>
 <li>
 <ul>
 <li><a href="#prerequisites-5"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#long-lived-ssh-in-a-durable-object"><span>Long-<wbr/>Lived <wbr/>SSH in a <wbr/>Durable <wbr/>Object</span></a></li>
 <li><a href="#device-fleet-management"><span>Device <wbr/>Fleet <wbr/>Management</span></a></li>
 <li>
 <ul>

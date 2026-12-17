@@ -190,6 +190,16 @@ RFC 4253 §9); server-initiated rekeys are handled transparently. Tune or force 
 <pre><code class="typescript"><span class="hl-6">await using</span><span class="hl-1"> </span><span class="hl-8">ssh</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">connect</span><span class="hl-1">({</span><br/><span class="hl-1">	</span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-2">&#39;host&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">username:</span><span class="hl-1"> </span><span class="hl-2">&#39;user&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">password:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">PW</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">rekeyThresholdBytes:</span><span class="hl-1"> </span><span class="hl-10">256</span><span class="hl-1"> * </span><span class="hl-10">1024</span><span class="hl-1"> * </span><span class="hl-10">1024</span><span class="hl-1"> </span><span class="hl-3">// auto-rekey every 256 MiB (0 disables)</span><br/><span class="hl-1">});</span><br/><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-5">ssh</span><span class="hl-1">.</span><span class="hl-0">rekey</span><span class="hl-1">(); </span><span class="hl-3">// or force one now</span>
 </code><button type="button">Copy</button></pre>
 
+<h3 id="keepalive" class="tsd-anchor-link">Keepalive<a href="#keepalive" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Like OpenSSH's <code>ServerAliveInterval</code>, <code>keepaliveIntervalMs</code> sends a <code>keepalive@openssh.com</code>
+request while the session is open, which keeps an idle connection alive through NAT and firewalls,
+and <code>keepaliveCountMax</code> (default 3) closes it once that many intervals in a row pass without a
+word from the server (any packet counts, as in OpenSSH). It is off by
+default; holding a session open in a Durable Object has billing implications, covered in
+<a href="documents/ADVANCED_USAGE.html#long-lived-ssh-in-a-durable-object">Long-Lived SSH in a Durable Object</a>.</p>
+<pre><code class="typescript"><span class="hl-6">await using</span><span class="hl-1"> </span><span class="hl-8">ssh</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">connect</span><span class="hl-1">({</span><br/><span class="hl-1">	</span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-2">&#39;host&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">username:</span><span class="hl-1"> </span><span class="hl-2">&#39;user&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">password:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">PW</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">keepaliveIntervalMs:</span><span class="hl-1"> </span><span class="hl-10">30_000</span><span class="hl-1"> </span><span class="hl-3">// every 30 s; closed after 3 silent intervals</span><br/><span class="hl-1">});</span>
+</code><button type="button">Copy</button></pre>
+
 <h3 id="port-forwarding-tunneling" class="tsd-anchor-link">Port Forwarding (Tunneling)<a href="#port-forwarding-tunneling" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <p><code>forwardOut</code> opens a <code>direct-tcpip</code> channel: the SSH server connects to a target on your
 behalf and pipes the bytes back, so a Worker can reach a service that isn't internet-exposed
@@ -854,6 +864,7 @@ runtime after resolution. The Cloudflare ranges are the lists published on 2026-
 <li><a href="#forcing-a-cipher"><span>Forcing a <wbr/>Cipher</span></a></li>
 <li><a href="#encrypted-passphrase-protected-keys"><span>Encrypted (<wbr/>Passphrase-<wbr/>Protected) <wbr/>Keys</span></a></li>
 <li><a href="#key-re-exchange-rekey"><span>Key <wbr/>Re-<wbr/>Exchange (<wbr/>Rekey)</span></a></li>
+<li><a href="#keepalive"><span>Keepalive</span></a></li>
 <li><a href="#port-forwarding-tunneling"><span>Port <wbr/>Forwarding (<wbr/>Tunneling)</span></a></li>
 <li><a href="#ssh-command-helpers"><span>SSH <wbr/>Command <wbr/>Helpers</span></a></li></ul></li>
 <li><a href="#sftp"><span>SFTP</span></a></li>
