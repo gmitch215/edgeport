@@ -3,8 +3,9 @@
  * Workers runtime.
  *
  * This module speaks the numeric-reply control dialogue of FTP over the shared core transport
- * and moves payloads over a separate passive data connection. It is PASSIVE MODE ONLY: the
- * Workers runtime cannot accept inbound connections, so active mode (`PORT`) is impossible.
+ * and moves payloads over a separate data connection. The default is passive mode. Active
+ * mode (`PORT`, `EPRT`) needs a port the server can dial, which a Worker has only behind a
+ * Spectrum application: see {@link FtpActivePort}.
  * There is no FTPS/TLS here either; that was dropped from v1 due to a Workers runtime
  * limitation. It covers the common file operations a Worker needs: list, retrieve, store,
  * delete, make/remove directories, rename, change/print working directory, and size.
@@ -19,16 +20,47 @@
 import {
 	AuthError,
 	ConnectionError,
-	ProtocolError,
 	connect as coreConnect,
+	ProtocolError,
+	StreamFramedReader,
+	StreamFramedWriter,
 	type CoreSocket,
 	type FramedReader,
 	type FramedWriter
 } from '../core/index.js';
+import {
+	_asActiveError,
+	FtpActiveContextError,
+	type FtpAcceptedData,
+	type FtpActivePort,
+	type FtpPendingData
+} from './active.js';
+
+export {
+	FtpActiveContextError,
+	FtpActivePort,
+	type FtpAcceptedData,
+	type FtpPendingData
+} from './active.js';
+export * from './server.js';
 
 const DEFAULT_FTP_PORT = 21;
 const DEFAULT_USERNAME = 'anonymous';
 const PROTO = 'ftp';
+
+/**
+ * Active mode: where the server should open each data connection.
+ *
+ * @since 1.2.0
+ */
+export interface FtpActiveOptions {
+	/** The public IP the server dials: an IPv4 address (sent as `PORT`) or an IPv6 one (`EPRT`). */
+	address: string;
+	/** The public port, the one the Spectrum application exposes. */
+	port: number;
+	/** The port object in the Durable Object that runs this session and receives the connection. */
+	listener: FtpActivePort;
+}
 
 /** Options for {@link connect}, {@link getFile}, and {@link putFile}. */
 export interface FtpConnectOptions {
@@ -42,6 +74,13 @@ export interface FtpConnectOptions {
 	password?: string;
 	/** Per-operation read deadline in milliseconds. */
 	timeoutMs?: number;
+	/**
+	 * Use active mode: the server opens each data connection to this address and port instead of
+	 * the client dialing a passive port. Default passive.
+	 *
+	 * @since 1.2.0
+	 */
+	active?: FtpActiveOptions;
 }
 
 /**
@@ -441,7 +480,7 @@ export interface FtpSession extends AsyncDisposable {
 }
 
 /** A parsed FTP control reply. */
-interface FtpReply {
+export interface FtpReply {
 	/** The 3-digit reply code. */
 	code: number;
 	/** The reply text (joined across multiline replies with LF). */
@@ -525,7 +564,12 @@ export function parseEpsv(line: string): number {
  * parsePasv('227 Entering Passive Mode (192,168,0,1,19,136)'); // { host: '192.168.0.1', port: 5000 }
  * ```
  */
-export function parsePasv(line: string): { host: string; port: number } {
+export function parsePasv(line: string): {
+	/** The dotted IPv4 address. */
+	host: string;
+	/** The data port. */
+	port: number;
+} {
 	const m = /(\d{1,3}),(\d{1,3}),(\d{1,3}),(\d{1,3}),(\d{1,3}),(\d{1,3})/.exec(line);
 	if (!m) {
 		throw new ProtocolError(`malformed PASV reply: ${line}`, { protocol: PROTO });
@@ -734,7 +778,13 @@ export async function _sessionOverSocket(
 	control: CoreSocket,
 	opts: FtpConnectOptions
 ): Promise<FtpSession> {
-	const client = new FtpControl(control.reader, control.writer, opts.timeoutMs, opts.hostname);
+	const client = new FtpControl(
+		control.reader,
+		control.writer,
+		opts.timeoutMs,
+		opts.hostname,
+		opts.active
+	);
 
 	// greeting (220)
 	await client.expect(await client.read(), 220);
@@ -761,6 +811,7 @@ class FtpControl {
 	readonly #writer: FramedWriter;
 	readonly #timeoutMs: number | undefined;
 	readonly #host: string;
+	readonly #active: FtpActiveOptions | undefined;
 	// tracks the negotiated TYPE so we only re-issue the command when it actually changes
 	#currentType: FtpTransferType = 'binary';
 
@@ -768,12 +819,14 @@ class FtpControl {
 		reader: FramedReader,
 		writer: FramedWriter,
 		timeoutMs: number | undefined,
-		host: string
+		host: string,
+		active?: FtpActiveOptions
 	) {
 		this.#reader = reader;
 		this.#writer = writer;
 		this.#timeoutMs = timeoutMs;
 		this.#host = host;
+		this.#active = active;
 	}
 
 	// issues TYPE A / TYPE I only when the requested type differs from the negotiated one
@@ -825,6 +878,28 @@ class FtpControl {
 		throw new ProtocolError(`ftp ${reply.code}: ${reply.text}`, { protocol: PROTO });
 	}
 
+	// the data channel for the next transfer: active when configured, passive otherwise
+	openData(): Promise<CoreSocket> {
+		return this.#active ? this.openActive(this.#active) : this.openPassive();
+	}
+
+	// announces the port with PORT (IPv4) or EPRT (IPv6); the server dials it once the transfer
+	// command is sent, so the returned socket waits for that connection on first use
+	async openActive(active: FtpActiveOptions): Promise<CoreSocket> {
+		const pending = active.listener.expect(this.#timeoutMs ?? 15_000);
+		try {
+			const { address, port } = active;
+			const announce = address.includes(':')
+				? `EPRT |2|${address}|${port}|`
+				: `PORT ${address.replaceAll('.', ',')},${port >> 8},${port & 0xff}`;
+			this.expect(await this.command(announce), 200);
+		} catch (err) {
+			pending.cancel();
+			throw err;
+		}
+		return new PendingDataSocket(pending);
+	}
+
 	// opens a passive data connection: prefer EPSV, fall back to PASV on rejection
 	async openPassive(): Promise<CoreSocket> {
 		let host: string;
@@ -843,6 +918,89 @@ class FtpControl {
 	}
 }
 
+// a data socket whose connection has not arrived yet: reads and writes wait for it
+class PendingDataSocket implements CoreSocket {
+	readonly reader: FramedReader;
+	readonly writer: FramedWriter;
+	readonly closed: Promise<void>;
+	readonly #pending: FtpPendingData;
+	#got: FtpAcceptedData | undefined;
+	#read: ReadableStreamDefaultReader<Uint8Array> | undefined;
+	#write: WritableStreamDefaultWriter<Uint8Array> | undefined;
+	#closed: Promise<void> | undefined;
+
+	constructor(pending: FtpPendingData) {
+		this.#pending = pending;
+		this.closed = pending.accepted.then(
+			(got) => {
+				this.#got = got;
+				return got.socket.closed;
+			},
+			() => {}
+		);
+		this.reader = new StreamFramedReader(
+			new ReadableStream<Uint8Array>({
+				pull: async (ctl) => {
+					const { socket } = await pending.accepted;
+					try {
+						this.#read ??= socket.readable.getReader();
+						const { value, done } = await this.#read.read();
+						if (done) ctl.close();
+						else ctl.enqueue(value);
+					} catch (err) {
+						throw _asActiveError(err);
+					}
+				}
+			})
+		);
+		this.writer = new StreamFramedWriter(
+			new WritableStream<Uint8Array>({
+				write: async (chunk) => {
+					const { socket } = await pending.accepted;
+					try {
+						this.#write ??= socket.writable.getWriter();
+						await this.#write.write(chunk);
+					} catch (err) {
+						throw _asActiveError(err);
+					}
+				},
+				close: async () => {
+					const { socket } = await pending.accepted;
+					try {
+						this.#write ??= socket.writable.getWriter();
+						await this.#write.close();
+					} catch (err) {
+						throw _asActiveError(err);
+					}
+				}
+			})
+		);
+	}
+
+	startTls(): CoreSocket {
+		throw new ConnectionError('an active-mode data connection cannot be upgraded to TLS', {
+			protocol: PROTO
+		});
+	}
+
+	close(): Promise<void> {
+		this.#closed ??= (async () => {
+			this.#pending.cancel();
+			const got = this.#got;
+			if (got) {
+				await this.#read?.cancel().catch(() => {});
+				await got.socket.close().catch(() => {});
+				got.release();
+			}
+		})();
+		return this.#closed;
+	}
+
+	[Symbol.asyncDispose](): Promise<void> {
+		return this.close();
+	}
+}
+
 /** {@link FtpSession} backed by an {@link FtpControl}. */
 class FtpSessionImpl implements FtpSession {
 	readonly #control: FtpControl;
@@ -857,7 +1015,7 @@ class FtpSessionImpl implements FtpSession {
 	// REST must be sent on the control channel after the data channel is open but before the
 	// transfer command, so it is issued here rather than by the caller.
 	async #download(command: string, offset?: number): Promise<Uint8Array> {
-		const data = await this.#control.openPassive();
+		const data = await this.#control.openData();
 		try {
 			if (offset) await this.#control.rest(offset);
 			// 150/125 preliminary, then bytes flow on the data channel
@@ -890,7 +1048,7 @@ class FtpSessionImpl implements FtpSession {
 
 	async getStream(path: string, opts?: FtpGetOptions): Promise<ReadableStream<Uint8Array>> {
 		await this.#control.ensureType(opts?.type ?? 'binary');
-		const data = await this.#control.openPassive();
+		const data = await this.#control.openData();
 		try {
 			if (opts?.offset) await this.#control.rest(opts.offset);
 			this.#control.expect(await this.#control.command(`RETR ${path}`), 150, 125);
@@ -920,7 +1078,7 @@ class FtpSessionImpl implements FtpSession {
 	async put(path: string, data: Uint8Array | string, opts?: FtpPutOptions): Promise<void> {
 		const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
 		await this.#control.ensureType(opts?.type ?? 'binary');
-		const conn = await this.#control.openPassive();
+		const conn = await this.#control.openData();
 		try {
 			// APPE appends; otherwise STOR, optionally restarted at a byte offset via REST
 			const append = opts?.append ?? false;
@@ -1080,7 +1238,7 @@ async function* readAllChunks(reader: FramedReader): AsyncGenerator<Uint8Array> 
 		try {
 			await reader.peek(1);
 		} catch (err) {
-			if (err instanceof ConnectionError) return;
+			if (err instanceof ConnectionError && !(err instanceof FtpActiveContextError)) return;
 			throw err;
 		}
 		// grow the peek until the next size would block past EOF; peek returns exactly `probe`
@@ -1091,7 +1249,7 @@ async function* readAllChunks(reader: FramedReader): AsyncGenerator<Uint8Array> 
 			try {
 				await reader.peek(probe);
 			} catch (err) {
-				if (err instanceof ConnectionError) break;
+				if (err instanceof ConnectionError && !(err instanceof FtpActiveContextError)) break;
 				throw err;
 			}
 			have = probe;
