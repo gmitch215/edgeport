@@ -41,9 +41,20 @@ export interface KeyboardPrompt {
 
 /** Credentials and methods to attempt, in the order the caller provides them. */
 export interface AuthOptions {
+	/** The account name to log in as. */
 	username: string;
+	/** Password for the `password` method. */
 	password?: string;
-	privateKey?: { pem: string; passphrase?: string } | CryptoKey;
+	/** Key for the `publickey` method: a PEM with an optional passphrase, or an imported key. */
+	privateKey?:
+		| {
+				/** The private key text, PKCS#8 or OpenSSH format. */
+				pem: string;
+				/** Decrypts an encrypted key. */
+				passphrase?: string;
+		  }
+		| CryptoKey;
+	/** Answers `keyboard-interactive` prompts; return one answer per prompt. */
 	onKeyboardInteractive?: (prompts: KeyboardPrompt[]) => Promise<string[]>;
 }
 

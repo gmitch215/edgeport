@@ -13,7 +13,9 @@ import { ProtocolError } from '../core/errors.js';
 
 /** An ephemeral X25519 keypair: the private {@link CryptoKey} and the 32-byte public key. */
 export interface X25519KeyPair {
+	/** The private key, for deriving the shared secret. */
 	privateKey: CryptoKey;
+	/** The raw 32-byte public key. */
 	publicKey: Uint8Array;
 }
 

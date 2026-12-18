@@ -258,7 +258,12 @@ export async function signNonce(seed: string, nonce: Uint8Array): Promise<Signed
  * const { jwt, seed } = parseCreds(await readCreds());
  * ```
  */
-export function parseCreds(creds: string): { jwt: string; seed: string } {
+export function parseCreds(creds: string): {
+	/** The user JWT. */
+	jwt: string;
+	/** The NKey seed. */
+	seed: string;
+} {
 	const jwt = creds.match(
 		/-{3,}BEGIN NATS USER JWT-{3,}\r?\n([\s\S]*?)\r?\n-{3,}END NATS USER JWT-{3,}/
 	);

@@ -278,6 +278,7 @@ export interface SmBody {
  */
 export type DecodedPdu =
 	| (PduHeader & {
+			/** The bind response command. */
 			command: Command.BindTransmitterResp | Command.BindReceiverResp | Command.BindTransceiverResp;
 			/** The SMSC's system id echoed back in the bind response. */
 			systemId: string;
@@ -285,25 +286,51 @@ export type DecodedPdu =
 			tlvs: Tlv[];
 	  })
 	| (PduHeader & {
+			/** The submit response command. */
 			command: Command.SubmitSmResp;
 			/** The SMSC-assigned message id (empty on a non-zero status). */
 			messageId: string;
 	  })
-	| (PduHeader & { command: Command.SubmitSm } & SmBody)
-	| (PduHeader & { command: Command.DeliverSm } & SmBody)
 	| (PduHeader & {
+			/** The `submit_sm` command. */
+			command: Command.SubmitSm;
+	  } & SmBody)
+	| (PduHeader & {
+			/** The `deliver_sm` command. */
+			command: Command.DeliverSm;
+	  } & SmBody)
+	| (PduHeader & {
+			/** The deliver response command. */
 			command: Command.DeliverSmResp;
 			/** The message id echoed back (usually empty). */
 			messageId: string;
 	  })
-	| (PduHeader & { command: Command.EnquireLink })
-	| (PduHeader & { command: Command.EnquireLinkResp })
-	| (PduHeader & { command: Command.Unbind })
-	| (PduHeader & { command: Command.UnbindResp })
-	| (PduHeader & { command: Command.GenericNack });
+	| (PduHeader & {
+			/** The `enquire_link` command. */
+			command: Command.EnquireLink;
+	  })
+	| (PduHeader & {
+			/** The `enquire_link_resp` command. */
+			command: Command.EnquireLinkResp;
+	  })
+	| (PduHeader & {
+			/** The `unbind` command. */
+			command: Command.Unbind;
+	  })
+	| (PduHeader & {
+			/** The `unbind_resp` command. */
+			command: Command.UnbindResp;
+	  })
+	| (PduHeader & {
+			/** The `generic_nack` command. */
+			command: Command.GenericNack;
+	  });
 
 /** A decoded `submit_sm` or `deliver_sm` PDU: the header plus the shared message body. */
-export type SmPdu = PduHeader & { command: Command.SubmitSm | Command.DeliverSm } & SmBody;
+export type SmPdu = PduHeader & {
+	/** `submit_sm` or `deliver_sm`. */
+	command: Command.SubmitSm | Command.DeliverSm;
+} & SmBody;
 
 // concatenates byte chunks into one buffer
 function concat(chunks: Uint8Array[]): Uint8Array {

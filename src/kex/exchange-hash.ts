@@ -79,14 +79,19 @@ async function expand(
 
 /** The byte lengths each direction needs from the key schedule. */
 export interface KeyScheduleSizes {
+	/** Initial value length in bytes. */
 	ivLen: number;
+	/** Cipher key length in bytes. */
 	keyLen: number;
+	/** MAC key length in bytes; 0 for an AEAD cipher. */
 	macKeyLen: number;
 }
 
 /** Both directions' key material. */
 export interface SessionKeys {
+	/** Keys for client to server traffic. */
 	c2s: DirectionKeys;
+	/** Keys for server to client traffic. */
 	s2c: DirectionKeys;
 }
 

@@ -483,7 +483,14 @@ export function isChannelName(target: string): boolean {
  * parseCtcp('just text'); // undefined
  * ```
  */
-export function parseCtcp(text: string): { command: string; args: string } | undefined {
+export function parseCtcp(text: string):
+	| {
+			/** The CTCP command, such as `ACTION`. */
+			command: string;
+			/** Everything after the command. */
+			args: string;
+	  }
+	| undefined {
 	const X = '\x01';
 	if (text.length < 2 || text[0] !== X) return undefined;
 	let inner = text.slice(1);

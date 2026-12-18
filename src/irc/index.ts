@@ -137,7 +137,12 @@ export interface IrcChatMessage {
 	/** IRCv3 message tags (e.g. `time` from server-time); empty when none were sent. */
 	tags: Record<string, string>;
 	/** The parsed CTCP command/args when the body was CTCP-wrapped (e.g. an `ACTION`). */
-	ctcp?: { command: string; args: string };
+	ctcp?: {
+		/** The CTCP command, such as `ACTION`. */
+		command: string;
+		/** Everything after the command. */
+		args: string;
+	};
 	/** The underlying parsed message element, for access to the raw prefix/params. */
 	element?: IrcMessage;
 }

@@ -128,7 +128,7 @@ export interface NatsMessage {
 	respond?(value: unknown): Promise<void>;
 }
 
-/** A message delivered to a {@link subscribeJson} iterator: the subject, optional reply, parsed value. */
+/** A message delivered to a {@link NatsConnection.subscribeJson} iterator: the subject, optional reply, parsed value. */
 export interface NatsJsonMessage<T> {
 	/** The subject the message was published to. */
 	subject: string;

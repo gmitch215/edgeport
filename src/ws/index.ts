@@ -33,7 +33,9 @@ export interface WsConnectOptions {
  */
 export type WsMessage =
 	| {
+			/** The frame type. */
 			type: 'text';
+			/** The text payload. */
 			data: string;
 			/**
 			 * Returns the message as text (the identity for a text frame).
@@ -55,7 +57,9 @@ export type WsMessage =
 			json<T = unknown>(): T;
 	  }
 	| {
+			/** The frame type. */
 			type: 'binary';
+			/** The binary payload. */
 			data: Uint8Array;
 			/**
 			 * Decodes the binary payload as UTF-8 text.
@@ -123,7 +127,12 @@ export interface WsConnection extends AsyncDisposable, AsyncIterable<WsMessage> 
 	 */
 	close(code?: number, reason?: string): void;
 	/** Resolves with the close code and reason once the peer's close frame arrives. */
-	readonly closed: Promise<{ code: number; reason: string }>;
+	readonly closed: Promise<{
+		/** The RFC 6455 close code. */
+		code: number;
+		/** The close reason text. */
+		reason: string;
+	}>;
 }
 
 /**

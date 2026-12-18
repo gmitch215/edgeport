@@ -159,7 +159,7 @@ function classifyIpv6(addr: bigint, label: string): WorkersRefusal | null {
  *
  * What it checks, and how well the platform backs each class:
  * - `cloudflare`: addresses inside Cloudflare's published `ips-v4` and `ips-v6` lists
- *   (documented; the lists in this package are dated {@link CLOUDFLARE_RANGES_FETCHED}, and
+ *   (documented; the lists in this package are dated `CLOUDFLARE_RANGES_FETCHED`, and
  *   they are a floor, because other Cloudflare-hosted addresses may be refused too).
  * - `loopback`: `localhost`, `*.localhost`, `127.0.0.0/8`, `::1` (documented for `localhost`;
  *   the rest of `127/8`, `0.0.0.0/8` and `::` are inferred).

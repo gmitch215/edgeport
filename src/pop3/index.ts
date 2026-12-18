@@ -37,7 +37,12 @@ export interface Pop3ConnectOptions {
 	 */
 	tls?: 'implicit' | 'starttls' | 'off';
 	/** Login credentials sent via the `USER`/`PASS` commands. */
-	auth: { username: string; password: string };
+	auth: {
+		/** The account name. */
+		username: string;
+		/** The account password. */
+		password: string;
+	};
 	/** Per-operation read deadline in milliseconds. */
 	timeoutMs?: number;
 }
@@ -58,14 +63,26 @@ export interface Pop3Session extends AsyncDisposable {
 	 * @returns The number of messages and their combined octet size.
 	 * @throws {ProtocolError} If the server rejects the command.
 	 */
-	stat(): Promise<{ count: number; size: number }>;
+	stat(): Promise<{
+		/** Number of messages in the maildrop. */
+		count: number;
+		/** Total size of the maildrop in bytes. */
+		size: number;
+	}>;
 	/**
 	 * Lists each message's id and size via the multiline `LIST`.
 	 *
 	 * @returns One entry per message.
 	 * @throws {ProtocolError} If the server rejects the command.
 	 */
-	list(): Promise<{ id: number; size: number }[]>;
+	list(): Promise<
+		{
+			/** The message number. */
+			id: number;
+			/** The message size in bytes. */
+			size: number;
+		}[]
+	>;
 	/**
 	 * Retrieves a message's raw bytes via `RETR`, undoing dot-stuffing.
 	 *

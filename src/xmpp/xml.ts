@@ -57,9 +57,22 @@ export interface XmlElement {
  * @since 1.0.4
  */
 export type StreamEvent =
-	| { type: 'open'; element: XmlElement }
-	| { type: 'element'; element: XmlElement }
-	| { type: 'close' };
+	| {
+			/** The stream root opened. */
+			type: 'open';
+			/** The root element, with its attributes. */
+			element: XmlElement;
+	  }
+	| {
+			/** A complete child of the stream root arrived. */
+			type: 'element';
+			/** The child element. */
+			element: XmlElement;
+	  }
+	| {
+			/** The stream root closed. */
+			type: 'close';
+	  };
 
 /** Returns the local part of a (possibly prefixed) name: `stream:features` -> `features`. */
 export function localName(name: string): string {

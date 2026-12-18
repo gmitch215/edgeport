@@ -61,64 +61,79 @@ export interface RespAttributed {
 export type RespValue = RespAttributed &
 	(
 		| {
+				/** The RESP type tag. */
 				kind: 'string';
 				/** A RESP2 simple string (`+`), which never contains CR or LF. */
 				value: string;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'error';
 				/** The error message, from either a simple error (`-`) or a bulk error (`!`). */
 				value: string;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'number';
 				/** A signed 64-bit integer (`:`); values past 2^53 lose precision as a JS number. */
 				value: number;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'bulk';
 				/** The raw bytes of a bulk string (`$`), which may hold any binary data. */
 				value: Uint8Array;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'verbatim';
 				/** The raw bytes of a verbatim string (`=`), with the encoding prefix stripped. */
 				value: Uint8Array;
 				/** The 3-byte encoding hint the server sent, e.g. `'txt'`. */
 				format: string;
 		  }
-		| { kind: 'null' }
 		| {
+				/** The RESP type tag. */
+				kind: 'null';
+		  }
+		| {
+				/** The RESP type tag. */
 				kind: 'boolean';
 				/** A RESP3 boolean (`#`). */
 				value: boolean;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'double';
 				/** A RESP3 double (`,`); `inf`, `-inf`, and `nan` decode to their JS counterparts. */
 				value: number;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'bignum';
 				/** A RESP3 big number (`(`), outside the range of a signed 64-bit integer. */
 				value: bigint;
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'array';
 				/** The array's elements (`*`), which may be of mixed kinds and nested. */
 				value: RespValue[];
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'set';
 				/** The set's members (`~`): unordered and unique. */
 				value: RespValue[];
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'map';
 				/** The map's entries (`%`) as key-value tuples; keys need not be strings. */
 				value: [RespValue, RespValue][];
 		  }
 		| {
+				/** The RESP type tag. */
 				kind: 'push';
 				/** The push's elements (`>`), the first of which names the kind of push. */
 				value: RespValue[];
@@ -349,6 +364,7 @@ async function readValue(
 				});
 			}
 			return {
+				/** The RESP type tag. */
 				kind: 'verbatim',
 				format: decoder.decode(raw.subarray(0, 3)),
 				value: raw.slice(4)

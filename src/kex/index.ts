@@ -19,6 +19,7 @@ export { curve25519, nistp256 };
 
 /** A key-exchange method instance with its ephemeral key and derivation. */
 export interface KexMethod {
+	/** The hash the method uses for the exchange hash and key schedule. */
 	readonly hash: HashName;
 	/** Our ephemeral public key (Q_C). */
 	readonly publicKey: Uint8Array;

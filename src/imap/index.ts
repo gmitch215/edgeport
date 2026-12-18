@@ -36,7 +36,12 @@ export interface ImapConnectOptions {
 	 */
 	tls?: 'implicit' | 'starttls' | 'off';
 	/** Login credentials sent via the `LOGIN` command. */
-	auth: { username: string; password: string };
+	auth: {
+		/** The account name. */
+		username: string;
+		/** The account password. */
+		password: string;
+	};
 	/** Per-operation read deadline in milliseconds. */
 	timeoutMs?: number;
 }
@@ -115,7 +120,12 @@ export interface ImapSession extends AsyncDisposable {
 	 * @returns The message count and UID validity reported by the server.
 	 * @throws {ProtocolError} If the mailbox cannot be selected.
 	 */
-	select(mailbox: string): Promise<{ exists: number; uidValidity: number }>;
+	select(mailbox: string): Promise<{
+		/** Number of messages in the mailbox. */
+		exists: number;
+		/** The mailbox's UIDVALIDITY value. */
+		uidValidity: number;
+	}>;
 	/**
 	 * Searches the selected mailbox via `UID SEARCH`.
 	 *

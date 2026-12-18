@@ -290,16 +290,28 @@ export function contains(attr: string, text: string): SubstringsFilter {
  * ```
  */
 export const filters = {
+	/** See {@link and}. */
 	and,
+	/** See {@link or}. */
 	or,
+	/** See {@link not}. */
 	not,
+	/** See {@link eq}. */
 	eq,
+	/** See {@link present}. */
 	present,
+	/** See {@link gte}. */
 	gte,
+	/** See {@link lte}. */
 	lte,
+	/** See {@link approx}. */
 	approx,
+	/** See {@link substring}. */
 	substring,
+	/** See {@link contains}. */
 	contains,
+	/** See {@link escapeFilterValue}. */
 	escapeFilterValue,
+	/** See {@link escapeDN}. */
 	escapeDN
 } as const;

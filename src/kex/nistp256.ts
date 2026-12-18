@@ -11,7 +11,9 @@ import { ProtocolError } from '../core/errors.js';
 
 /** An ephemeral P-256 keypair: the private key and the uncompressed public point. */
 export interface P256KeyPair {
+	/** The private key, for deriving the shared secret. */
 	privateKey: CryptoKey;
+	/** The uncompressed point encoding of the public key. */
 	publicKey: Uint8Array;
 }
 

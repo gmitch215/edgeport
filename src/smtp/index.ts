@@ -95,7 +95,14 @@ export interface Mail {
 	 * File attachments. When present the message is built as `multipart/mixed` with the
 	 * text/html body as the first part and each file base64-encoded after it.
 	 */
-	attachments?: Array<{ filename: string; content: Uint8Array; contentType?: string }>;
+	attachments?: Array<{
+		/** The file name shown to the recipient. */
+		filename: string;
+		/** The file bytes. */
+		content: Uint8Array;
+		/** The MIME type (default `application/octet-stream`). */
+		contentType?: string;
+	}>;
 	/** A complete, pre-rendered RFC 5322 message; bypasses the MIME builder when set. */
 	raw?: Uint8Array;
 }
