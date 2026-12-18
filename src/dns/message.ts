@@ -628,7 +628,15 @@ function decodeLabel(bytes: Uint8Array): string {
  * const { name, next } = decodeName(messageBytes, 12);
  * ```
  */
-export function decodeName(msg: Uint8Array, offset: number): { name: string; next: number } {
+export function decodeName(
+	msg: Uint8Array,
+	offset: number
+): {
+	/** The decoded name, labels joined by dots. */
+	name: string;
+	/** The offset just past the name's bytes in the message. */
+	next: number;
+} {
 	const labels: string[] = [];
 	let at = offset;
 	let next = -1;
@@ -1071,7 +1079,7 @@ function u32(n: number): Uint8Array {
 /**
  * Encodes the structured resource data of a record TYPE into its wire rdata (uncompressed names).
  *
- * Supports the same TYPEs {@link parseRdata} decodes; for any other TYPE, pass the raw rdata as a
+ * Supports the same TYPEs `parseRdata` decodes; for any other TYPE, pass the raw rdata as a
  * `Uint8Array` and it is returned unchanged. Used by {@link record} and by tests building
  * responses.
  *
