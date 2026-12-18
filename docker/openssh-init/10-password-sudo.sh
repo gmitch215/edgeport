@@ -13,3 +13,7 @@ echo 'tester:testpass' | chpasswd 2>/dev/null || true
 # what lets `sudo -S` read the password from stdin over a tty-less exec channel
 echo 'tester ALL=(ALL) ALL' > /etc/sudoers.d/tester
 chmod 0440 /etc/sudoers.d/tester
+
+# remote forwarding (ssh -R) needs TCP forwarding on; the stock suite drives it from here.
+# the daemon reads /config/sshd/sshd_config (sshd -f), not /etc/ssh/sshd_config
+sed -i 's/^AllowTcpForwarding no$/AllowTcpForwarding yes/' /config/sshd/sshd_config

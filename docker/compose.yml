@@ -222,3 +222,22 @@ services:
       retries: 40
     ports:
       - '127.0.0.1:6667:6667' # irc (plaintext)
+
+  # stock clients (dig, logger, turnutils_stunclient, curl) for the server halves; run with --network host
+  tools:
+    build: ./tools
+    image: edgeport-tools:local
+    profiles: ['tools']
+
+  # OpenSSH 9.6 (Ubuntu 24.04) with debug logging, for the strict key exchange check; the stock spec runs it
+  openssh96:
+    build: ./openssh96
+    image: edgeport-openssh96:local
+    profiles: ['tools']
+
+# fixed gateway for the FTP active-mode stock test (EDGEPORT_FTP_GATEWAY in test:stock)
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

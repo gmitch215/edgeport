@@ -58,6 +58,8 @@ jobs:
           max_attempts: 3
           retry_wait_seconds: 20
           command: bunx vitest run --coverage --reporter=default --reporter=junit --outputFile=test-report.junit.xml
+      - name: Run Stock-Client Tests
+        run: bun run test:stock
       - name: Upload Coverage to Codecov
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v7

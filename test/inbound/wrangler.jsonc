@@ -1,0 +1,64 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "edgeport-inbound-test",
+	"main": "worker.ts",
+	"compatibility_date": "2026-12-16",
+	"compatibility_flags": ["nodejs_compat"],
+	"connect": [
+		{ "protocol": "tcp", "port": 18788 },
+		{ "protocol": "tcp", "port": 18789 },
+		{ "protocol": "tcp", "port": 18790 },
+		{ "protocol": "tcp", "port": 18794 },
+		{ "protocol": "tcp", "port": 18795 },
+		{ "protocol": "tcp", "port": 18796 },
+		{ "protocol": "tcp", "port": 18797 },
+		{ "protocol": "tcp", "port": 18798 },
+		{ "protocol": "tcp", "port": 2121 },
+		{ "protocol": "tcp", "port": 2122 },
+		{ "protocol": "tcp", "port": 2123 },
+		{ "protocol": "tcp", "port": 2210 },
+		{ "protocol": "tcp", "port": 2211 },
+		{ "protocol": "tcp", "port": 18080 },
+		{ "protocol": "tcp", "port": 18081 },
+		{ "protocol": "tcp", "port": 19053 },
+		{ "protocol": "tcp", "port": 18478 },
+		{ "protocol": "tcp", "port": 18514 },
+		{ "protocol": "udp", "port": 19000 },
+		{ "protocol": "udp", "port": 19001 },
+		{ "protocol": "udp", "port": 19053 },
+		{ "protocol": "udp", "port": 19123 },
+		{ "protocol": "udp", "port": 19478 },
+		{ "protocol": "udp", "port": 19514 }
+	],
+	"durable_objects": {
+		"bindings": [
+			{ "name": "ECHO", "class_name": "EchoObject" },
+			{ "name": "SUMMARY", "class_name": "SummaryObject" },
+			{ "name": "UDP_STREAM", "class_name": "UdpStreamObject" },
+			{ "name": "UDP_RETURN", "class_name": "UdpReturnObject" },
+			{ "name": "FTP", "class_name": "FtpObject" },
+			{ "name": "FORWARD", "class_name": "ForwardObject" },
+			{ "name": "SSHD", "class_name": "SshdObject" }
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"EchoObject",
+				"SummaryObject",
+				"UdpStreamObject",
+				"UdpReturnObject",
+				"FtpObject",
+				"ForwardObject",
+				"SshdObject"
+			]
+		}
+	],
+	"vars": {
+		"UPSTREAM_ECHO": "127.0.0.1:18791",
+		"UPSTREAM_SINK": "127.0.0.1:18792",
+		"SSH_SERVER": "127.0.0.1:2223",
+		"FTP_ACTIVE_ADDRESS": "172.28.0.1"
+	}
+}
