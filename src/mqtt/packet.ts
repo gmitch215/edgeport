@@ -72,7 +72,19 @@ export interface ConnectOptions {
 	/** Optional password; encoded as bytes (a string is treated as UTF-8). */
 	password?: string | Uint8Array;
 	/** Optional Last Will and Testament the broker publishes if the client drops ungracefully. */
-	will?: { topic: string; payload: string | Uint8Array; qos?: 0 | 1 | 2; retain?: boolean };
+	will?: MqttWill;
+}
+
+/** A Last Will and Testament message the broker publishes when the client drops ungracefully. */
+export interface MqttWill {
+	/** The topic the will is published to. */
+	topic: string;
+	/** The will message body; a string is encoded as UTF-8. */
+	payload: string | Uint8Array;
+	/** Delivery guarantee for the will (default 0). */
+	qos?: 0 | 1 | 2;
+	/** Whether the broker retains the will (default false). */
+	retain?: boolean;
 }
 
 /** Fields needed to build a PUBLISH packet. */
@@ -110,36 +122,113 @@ export interface Subscription {
  */
 export type DecodedPacket =
 	| {
+			/** The packet type. */
 			type: PacketType.CONNECT;
+			/** The protocol name, `MQTT`. */
 			protocolName: string;
+			/** The protocol level; 4 is MQTT 3.1.1. */
 			protocolLevel: number;
+			/** Whether the client asked for a clean session. */
 			cleanSession: boolean;
+			/** The keepalive interval in seconds. */
 			keepAliveSeconds: number;
+			/** The client identifier. */
 			clientId: string;
+			/** The username, when sent. */
 			username?: string;
+			/** The password bytes, when sent. */
 			password?: Uint8Array;
 	  }
-	| { type: PacketType.CONNACK; sessionPresent: boolean; returnCode: number }
 	| {
+			/** The packet type. */
+			type: PacketType.CONNACK;
+			/** Whether the broker kept a session for this client. */
+			sessionPresent: boolean;
+			/** The connect return code; 0 is accepted. */
+			returnCode: number;
+	  }
+	| {
+			/** The packet type. */
 			type: PacketType.PUBLISH;
+			/** The topic name. */
 			topic: string;
+			/** The message body. */
 			payload: Uint8Array;
+			/** The delivery guarantee. */
 			qos: 0 | 1 | 2;
+			/** Whether the broker retains the message. */
 			retain: boolean;
+			/** Whether this is a redelivery. */
 			dup: boolean;
+			/** The packet identifier, present when `qos` is above 0. */
 			packetId?: number;
 	  }
-	| { type: PacketType.PUBACK; packetId: number }
-	| { type: PacketType.PUBREC; packetId: number }
-	| { type: PacketType.PUBREL; packetId: number }
-	| { type: PacketType.PUBCOMP; packetId: number }
-	| { type: PacketType.SUBSCRIBE; packetId: number; subscriptions: Subscription[] }
-	| { type: PacketType.SUBACK; packetId: number; returnCodes: number[] }
-	| { type: PacketType.UNSUBSCRIBE; packetId: number; topicFilters: string[] }
-	| { type: PacketType.UNSUBACK; packetId: number }
-	| { type: PacketType.PINGREQ }
-	| { type: PacketType.PINGRESP }
-	| { type: PacketType.DISCONNECT };
+	| {
+			/** The packet type. */
+			type: PacketType.PUBACK;
+			/** The identifier of the acknowledged PUBLISH. */
+			packetId: number;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.PUBREC;
+			/** The identifier of the PUBLISH received. */
+			packetId: number;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.PUBREL;
+			/** The identifier of the PUBLISH being released. */
+			packetId: number;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.PUBCOMP;
+			/** The identifier of the completed PUBLISH. */
+			packetId: number;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.SUBSCRIBE;
+			/** The packet identifier the SUBACK echoes. */
+			packetId: number;
+			/** The topic filters and their requested QoS. */
+			subscriptions: Subscription[];
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.SUBACK;
+			/** The identifier of the SUBSCRIBE answered. */
+			packetId: number;
+			/** The granted QoS per filter, or 0x80 for a refusal. */
+			returnCodes: number[];
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.UNSUBSCRIBE;
+			/** The packet identifier the UNSUBACK echoes. */
+			packetId: number;
+			/** The topic filters to drop. */
+			topicFilters: string[];
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.UNSUBACK;
+			/** The identifier of the UNSUBSCRIBE answered. */
+			packetId: number;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.PINGREQ;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.PINGRESP;
+	  }
+	| {
+			/** The packet type. */
+			type: PacketType.DISCONNECT;
+	  };
 
 /**
  * Encodes an MQTT remaining-length value as a 1-4 byte varint.

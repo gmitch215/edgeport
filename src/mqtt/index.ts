@@ -38,7 +38,8 @@ import {
 	encodePublish,
 	encodeSubscribe,
 	encodeUnsubscribe,
-	type DecodedPacket
+	type DecodedPacket,
+	type MqttWill
 } from './packet.js';
 
 export * from './packet.js';
@@ -124,7 +125,7 @@ export interface MqttConnectOptions {
 	 * Last Will and Testament: the broker publishes this if the client drops without a clean
 	 * DISCONNECT (e.g. `close({ graceful: false })`), enabling offline detection.
 	 */
-	will?: { topic: string; payload: string | Uint8Array; qos?: 0 | 1 | 2; retain?: boolean };
+	will?: MqttWill;
 	/** Transport to use; `'tcp'` (default) or `'ws'` for MQTT-over-WebSocket. */
 	transport?: 'tcp' | 'ws';
 	/** WebSocket URL, required when `transport: 'ws'`. */
