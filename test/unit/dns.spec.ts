@@ -6,6 +6,7 @@ import {
 	decodeMessage,
 	decodeName,
 	decodeOpt,
+	dnsServer,
 	encodeFlags,
 	encodeMessage,
 	encodeName,
@@ -21,6 +22,7 @@ import {
 	recordTypeNumber,
 	ResponseCode,
 	reverseName,
+	staticZone,
 	type CaaRecord,
 	type DnskeyRecord,
 	type DnsMessage,
@@ -35,8 +37,9 @@ import {
 	type SvcbRecord,
 	type TlsaRecord
 } from '../../src/dns';
+import { PeerLimiter } from '../../src/inbound/limit';
 import { fromHex } from '../../src/util';
-import { mockConnection, type MockServerEnd } from '../mock-socket';
+import { mockConnection, serveTcp, serveUdp, type MockServerEnd } from '../mock-socket';
 
 // reads one length-prefixed message the client wrote to the server end
 async function readFramed(server: MockServerEnd): Promise<Uint8Array> {
@@ -751,5 +754,273 @@ describe('dns codec error branches', () => {
 		// an A record with only 2 rdata octets where 4 are required
 		const hex = '000000000000000100000000' + '00' + '0001' + '0001' + '00000000' + '0002' + '0102';
 		expect(() => decodeMessage(fromHex(hex))).toThrow(ProtocolError);
+	});
+});
+
+describe('dnsServer and staticZone', () => {
+	const soa = record('example.test', RecordType.SOA, 3600, {
+		mname: 'ns.example.test',
+		rname: 'hostmaster.example.test',
+		serial: 1,
+		refresh: 3600,
+		retry: 600,
+		expire: 86400,
+		minimum: 60
+	});
+	const zone = staticZone(
+		[
+			record('www.example.test', RecordType.A, 300, '192.0.2.10'),
+			record('WWW.example.test.', RecordType.A, 300, '192.0.2.11'),
+			record('www.example.test', RecordType.TXT, 300, ['hello']),
+			record('alias.example.test', RecordType.CNAME, 300, 'www.example.test'),
+			record('loop1.example.test', RecordType.CNAME, 300, 'loop2.example.test'),
+			record('loop2.example.test', RecordType.CNAME, 300, 'loop1.example.test'),
+			record('a.b.example.test', RecordType.A, 300, '192.0.2.20'),
+			soa
+		],
+		{ soa }
+	);
+	const handler = dnsServer({ answer: zone });
+
+	const flags = (over: Partial<DnsMessage['flags']> = {}) => ({
+		qr: false,
+		opcode: 0,
+		aa: false,
+		tc: false,
+		rd: true,
+		ra: false,
+		z: false,
+		ad: false,
+		cd: false,
+		rcode: 0,
+		...over
+	});
+	const query = (
+		name: string,
+		type: number,
+		over: { id?: number; qclass?: number; edns?: number; version?: number; flags?: object } = {}
+	) =>
+		encodeMessage({
+			id: over.id ?? 0x1234,
+			flags: flags(over.flags),
+			question: [{ name, type, class: over.qclass ?? RecordClass.IN }],
+			answer: [],
+			authority: [],
+			additional:
+				over.edns === undefined
+					? []
+					: [encodeOptRecord({ udpPayloadSize: over.edns, version: over.version ?? 0 })]
+		});
+	const ask = async (bytes: Uint8Array, h = handler) =>
+		(await serveUdp(h, [bytes])).map((r) => decodeMessage(r));
+	const framed = (m: Uint8Array) => Uint8Array.of(m.length >> 8, m.length & 0xff, ...m);
+	const unframe = (b: Uint8Array) => {
+		const out: DnsMessage[] = [];
+		for (let at = 0; at < b.length;) {
+			const n = (b[at]! << 8) | b[at + 1]!;
+			out.push(decodeMessage(b.slice(at + 2, at + 2 + n)));
+			at += 2 + n;
+		}
+		return out;
+	};
+
+	it('answers an A query authoritatively with the id, question and rd of the query', async () => {
+		const [r] = await ask(query('Www.Example.Test', RecordType.A));
+		expect(r!.id).toBe(0x1234);
+		expect(r!.flags).toMatchObject({ qr: true, aa: true, rd: true, ra: false, rcode: 0 });
+		expect(r!.question[0]!.name).toBe('Www.Example.Test');
+		expect(r!.answer.map((rr) => rr.data)).toEqual(['192.0.2.10', '192.0.2.11']);
+	});
+
+	it('follows a CNAME inside the zone, stops a loop and returns every type for ANY', async () => {
+		const [c] = await ask(query('alias.example.test', RecordType.A));
+		expect(c!.answer.map((rr) => rr.type)).toEqual([RecordType.CNAME, RecordType.A, RecordType.A]);
+		const [loop] = await ask(query('loop1.example.test', RecordType.A));
+		expect(loop!.answer.length).toBe(8);
+		const [any] = await ask(query('www.example.test', RecordType.ANY));
+		expect(any!.answer.length).toBe(3);
+		const [direct] = await ask(query('alias.example.test', RecordType.CNAME));
+		expect(direct!.answer.length).toBe(1);
+	});
+
+	it('answers NODATA and NXDOMAIN with the SOA, and NODATA for a name with names below it', async () => {
+		const [nodata] = await ask(query('www.example.test', RecordType.AAAA));
+		expect(nodata!.flags.rcode).toBe(ResponseCode.NOERROR);
+		expect(nodata!.answer).toEqual([]);
+		expect(nodata!.authority.map((rr) => rr.type)).toEqual([RecordType.SOA]);
+		const [nx] = await ask(query('missing.example.test', RecordType.A));
+		expect(nx!.flags.rcode).toBe(ResponseCode.NXDOMAIN);
+		expect(nx!.authority.length).toBe(1);
+		const [terminal] = await ask(query('b.example.test', RecordType.A));
+		expect(terminal!.flags.rcode).toBe(ResponseCode.NOERROR);
+	});
+
+	it('refuses names outside the zone and zone transfers, and defaults the apex from the SOA', async () => {
+		const [outside] = await ask(query('www.other.test', RecordType.A));
+		expect(outside!.flags).toMatchObject({ rcode: ResponseCode.REFUSED, aa: false });
+		const [axfr] = await ask(query('example.test', 252));
+		expect(axfr!.flags.rcode).toBe(ResponseCode.REFUSED);
+		const [ixfr] = await ask(query('example.test', 251));
+		expect(ixfr!.flags.rcode).toBe(ResponseCode.REFUSED);
+		const viaSoa = dnsServer({ answer: staticZone([soa], { soa }) });
+		const [r] = await ask(query('elsewhere.test', RecordType.A), viaSoa);
+		expect(r!.flags.rcode).toBe(ResponseCode.REFUSED);
+		const noApex = dnsServer({ answer: staticZone([]) });
+		const [open] = await ask(query('anything.test', RecordType.A), noApex);
+		expect(open!.flags.rcode).toBe(ResponseCode.NXDOMAIN);
+		expect(open!.authority).toEqual([]);
+	});
+
+	it('answers FORMERR to garbage with a header, NOTIMP to other opcodes and FORMERR to odd counts', async () => {
+		const garbage = new Uint8Array(20).fill(0xff);
+		garbage[0] = 0xab;
+		garbage[1] = 0xcd;
+		const raw = await serveUdp(handler, [garbage]);
+		expect(raw[0]!.length).toBe(12);
+		expect((raw[0]![0]! << 8) | raw[0]![1]!).toBe(0xabcd);
+		expect(raw[0]![2]! & 0x80).toBe(0x80);
+		expect(raw[0]![3]! & 0x0f).toBe(ResponseCode.FORMERR);
+		const [notimp] = await ask(query('www.example.test', 1, { flags: { opcode: 4 } }));
+		expect(notimp!.flags.rcode).toBe(ResponseCode.NOTIMP);
+		const none = encodeMessage({
+			id: 7,
+			flags: flags(),
+			question: [],
+			answer: [],
+			authority: [],
+			additional: []
+		});
+		const [formerr] = await ask(none);
+		expect(formerr!.flags.rcode).toBe(ResponseCode.FORMERR);
+		const [ch] = await ask(query('www.example.test', 1, { qclass: RecordClass.CH }));
+		expect(ch!.flags.rcode).toBe(ResponseCode.REFUSED);
+	});
+
+	it('stays silent for a short packet and for a response', async () => {
+		const response = encodeMessage({
+			id: 1,
+			flags: flags({ qr: true }),
+			question: [],
+			answer: [],
+			authority: [],
+			additional: []
+		});
+		expect(await serveUdp(handler, [new Uint8Array(5), response])).toEqual([]);
+	});
+
+	it('answers SERVFAIL when the answer function throws, and lets it override flags', async () => {
+		const failing = dnsServer({
+			answer: () => {
+				throw new Error('boom');
+			}
+		});
+		const [r] = await ask(query('x.test', 1), failing);
+		expect(r!.flags.rcode).toBe(ResponseCode.SERVFAIL);
+		const recursive = dnsServer({
+			authoritative: false,
+			answer: async (q) => ({
+				authoritative: q.name === 'aa.test',
+				answer: [record(q.name, RecordType.A, 1, '192.0.2.1')],
+				additional: [record('extra.test', RecordType.A, 1, '192.0.2.2')]
+			})
+		});
+		const [plain] = await ask(query('x.test', 1), recursive);
+		expect(plain!.flags.aa).toBe(false);
+		expect(plain!.additional.length).toBe(1);
+		const [forced] = await ask(query('aa.test', 1), recursive);
+		expect(forced!.flags.aa).toBe(true);
+	});
+
+	it('echoes an OPT record for an EDNS query and answers BADVERS to a version it lacks', async () => {
+		const [r] = await ask(query('www.example.test', 1, { edns: 4096 }));
+		const opt = r!.additional.find((rr) => rr.type === RecordType.OPT)!;
+		expect(decodeOpt(opt)).toMatchObject({ udpPayloadSize: 1200, version: 0, extendedRcode: 0 });
+		const [bad] = await ask(query('www.example.test', 1, { edns: 4096, version: 1 }));
+		expect(bad!.answer).toEqual([]);
+		expect(decodeOpt(bad!.additional.find((rr) => rr.type === RecordType.OPT)!).extendedRcode).toBe(
+			1
+		);
+	});
+
+	describe('size limits', () => {
+		const big = Array.from({ length: 30 }, (_, i) =>
+			record('big.example.test', RecordType.TXT, 60, [`record ${i} ${'x'.repeat(90)}`])
+		);
+		const bigServer = dnsServer({ answer: () => ({ answer: big }) });
+		const smallServer = dnsServer({
+			answer: () => ({ answer: big.slice(0, 5) })
+		});
+
+		it('truncates a UDP answer over the ceiling to an empty one with TC set', async () => {
+			const [r] = await ask(query('big.example.test', RecordType.TXT, { edns: 4096 }), bigServer);
+			expect(r!.flags.tc).toBe(true);
+			expect(r!.answer).toEqual([]);
+			expect(r!.additional.some((rr) => rr.type === RecordType.OPT)).toBe(true);
+		});
+
+		it('holds a client without EDNS to 512 bytes and a small EDNS size to 512', async () => {
+			const [plain] = await ask(query('big.example.test', RecordType.TXT), smallServer);
+			expect(plain!.flags.tc).toBe(true);
+			const [tiny] = await ask(
+				query('big.example.test', RecordType.TXT, { edns: 100 }),
+				smallServer
+			);
+			expect(tiny!.flags.tc).toBe(true);
+			const [roomy] = await ask(
+				query('big.example.test', RecordType.TXT, { edns: 1200 }),
+				smallServer
+			);
+			expect(roomy!.flags.tc).toBe(false);
+			expect(roomy!.answer.length).toBe(5);
+		});
+
+		it('honors maxUdpBytes and never cuts a TCP answer', async () => {
+			const tight = dnsServer({ answer: () => ({ answer: big.slice(0, 5) }), maxUdpBytes: 300 });
+			const [cut] = await ask(query('big.example.test', RecordType.TXT, { edns: 4096 }), tight);
+			expect(cut!.flags.tc).toBe(true);
+			const wire = await serveTcp(bigServer, [framed(query('big.example.test', RecordType.TXT))]);
+			const [full] = unframe(wire);
+			expect(full!.flags.tc).toBe(false);
+			expect(full!.answer.length).toBe(30);
+		});
+	});
+
+	it('limits UDP queries per client', async () => {
+		const limiter = new PeerLimiter({ limit: 1, windowMs: 60_000 });
+		const limited = dnsServer({ answer: zone, limiter });
+		const replies = await serveUdp(limited, [
+			query('www.example.test', 1),
+			query('www.example.test', 1)
+		]);
+		expect(replies.length).toBe(1);
+	});
+
+	describe('over TCP', () => {
+		it('answers pipelined queries on one connection in order, across chunk boundaries', async () => {
+			const a = framed(query('www.example.test', 1, { id: 1 }));
+			const b = framed(query('missing.example.test', 1, { id: 2 }));
+			const both = Uint8Array.of(...a, ...b);
+			const wire = await serveTcp(handler, [both.slice(0, 1), both.slice(1, 9), both.slice(9)]);
+			const replies = unframe(wire);
+			expect(replies.map((r) => r.id)).toEqual([1, 2]);
+			expect(replies.map((r) => r.flags.rcode)).toEqual([0, ResponseCode.NXDOMAIN]);
+		});
+
+		it('skips a response sent as a query and closes a client over its budget', async () => {
+			const response = encodeMessage({
+				id: 1,
+				flags: flags({ qr: true }),
+				question: [],
+				answer: [],
+				authority: [],
+				additional: []
+			});
+			expect((await serveTcp(handler, [framed(response)])).length).toBe(0);
+			const limiter = new PeerLimiter({ limit: 1, windowMs: 60_000 });
+			const limited = dnsServer({ answer: zone, limiter });
+			const one = framed(query('www.example.test', 1));
+			const wire = await serveTcp(limited, [Uint8Array.of(...one, ...one)]);
+			expect(unframe(wire).length).toBe(1);
+		});
 	});
 });

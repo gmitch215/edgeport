@@ -6,6 +6,7 @@ import {
 } from '../src/core/framing';
 import { fromStreams, type RawSocket } from '../src/core/raw';
 import type { CoreSocket } from '../src/core/socket';
+import type { FlowInfo, InboundHandler, InboundSocket } from '../src/inbound/types';
 import { withTimeout } from '../src/util/timeout';
 
 /** The server half of a mock connection, driven by the test. */
@@ -151,4 +152,141 @@ export function rawConnection(highWaterMark = 1 << 20): RawConnection {
 	};
 
 	return { socket, server };
+}
+
+/** An inbound socket (as a `connect()` handler receives it) and the controls a test drives it with. */
+export interface FakeInbound {
+	socket: InboundSocket;
+	/** Delivers a chunk from the client. */
+	push(chunk: Uint8Array): void;
+	/** Ends the client's side. */
+	end(): void;
+	/** Errors the client's side, simulating a reset. */
+	fail(error: unknown): void;
+	/** Everything the handler wrote back to the client. */
+	written: Uint8Array[];
+	/** How many times the handler closed the socket. */
+	closes: number;
+}
+
+/** Stands in for the runtime's `Datagram` class, which wraps one UDP payload in `data`. */
+export class FakeDatagram {
+	constructor(readonly data: Uint8Array) {}
+}
+
+/** A UDP flow whose chunks and writable accept only {@link FakeDatagram}, like local workerd. */
+export interface FakeDatagramInbound {
+	socket: InboundSocket;
+	/** Delivers one datagram from the client. */
+	push(payload: Uint8Array): void;
+	/** Ends the client's side. */
+	end(): void;
+	/** The payload of every datagram the handler wrote back. */
+	written: Uint8Array[];
+}
+
+/** Creates a fake UDP inbound socket in the `Datagram` shape. */
+export function fakeDatagramInbound(localAddress: string): FakeDatagramInbound {
+	let ctl!: ReadableStreamDefaultController<FakeDatagram>;
+	const written: Uint8Array[] = [];
+	const socket = {
+		protocol: 'udp',
+		readable: new ReadableStream<FakeDatagram>({ start: (c) => (ctl = c) }),
+		writable: new WritableStream<unknown>({
+			write: (c) => {
+				if (!(c instanceof FakeDatagram)) {
+					throw new TypeError("This socket's writable stream only accepts Datagram instances.");
+				}
+				written.push(c.data);
+			}
+		}),
+		closed: new Promise<void>(() => {}),
+		opened: Promise.resolve({ localAddress, remoteAddress: '203.0.113.9:5555' }),
+		close: async () => {}
+	} as unknown as InboundSocket;
+	return {
+		socket,
+		written,
+		push: (p) => ctl.enqueue(new FakeDatagram(p)),
+		end: () => ctl.close()
+	};
+}
+
+/** Creates a fake inbound socket reporting the given addresses; `null` omits the remote one. */
+export function fakeInbound(
+	protocol: 'tcp' | 'udp',
+	localAddress: string | undefined,
+	remoteAddress: string | null = '203.0.113.9:5555'
+): FakeInbound {
+	let ctl!: ReadableStreamDefaultController<Uint8Array>;
+	const written: Uint8Array[] = [];
+	const out: FakeInbound = {
+		written,
+		closes: 0,
+		push: (c) => ctl.enqueue(c),
+		end: () => ctl.close(),
+		fail: (e) => ctl.error(e),
+		socket: undefined as unknown as InboundSocket
+	};
+	out.socket = {
+		protocol,
+		readable: new ReadableStream<Uint8Array>({ start: (c) => (ctl = c) }),
+		writable: new WritableStream<Uint8Array>({ write: (c) => void written.push(c) }),
+		closed: new Promise<void>(() => {}),
+		opened: Promise.resolve({ localAddress, remoteAddress: remoteAddress ?? undefined }),
+		close: async () => {
+			out.closes++;
+		}
+	};
+	return out;
+}
+
+/** The flow facts a handler gets for a fake inbound socket. */
+export function flowOf(
+	protocol: 'tcp' | 'udp',
+	localAddress = '192.0.2.1:9000',
+	remoteAddress = '203.0.113.9:5555'
+): FlowInfo {
+	return {
+		protocol,
+		port: Number(localAddress.slice(localAddress.lastIndexOf(':') + 1)),
+		localAddress,
+		remoteAddress
+	};
+}
+
+/** Runs a handler over one UDP flow that sends `payloads` and ends; returns each reply datagram. */
+export async function serveUdp(
+	handler: InboundHandler,
+	payloads: Uint8Array[],
+	remoteAddress = '203.0.113.9:5555',
+	localAddress = '192.0.2.1:9000'
+): Promise<Uint8Array[]> {
+	const f = fakeInbound('udp', localAddress, remoteAddress);
+	const done = handler(f.socket, flowOf('udp', localAddress, remoteAddress), undefined, undefined);
+	for (const p of payloads) f.push(p);
+	f.end();
+	await done;
+	return f.written;
+}
+
+/** Runs a handler over one TCP connection that sends `chunks` and ends; returns the bytes written back. */
+export async function serveTcp(
+	handler: InboundHandler,
+	chunks: Uint8Array[],
+	remoteAddress = '203.0.113.9:5555',
+	localAddress = '192.0.2.1:9000'
+): Promise<Uint8Array> {
+	const f = fakeInbound('tcp', localAddress, remoteAddress);
+	const done = handler(f.socket, flowOf('tcp', localAddress, remoteAddress), undefined, undefined);
+	for (const c of chunks) f.push(c);
+	f.end();
+	await done;
+	const out = new Uint8Array(f.written.reduce((n, w) => n + w.length, 0));
+	let at = 0;
+	for (const w of f.written) {
+		out.set(w, at);
+		at += w.length;
+	}
+	return out;
 }

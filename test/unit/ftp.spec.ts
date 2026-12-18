@@ -1,14 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { AuthError, ProtocolError } from '../../src/core/errors';
+import { AuthError, ConnectionError, ProtocolError, TimeoutError } from '../../src/core/errors';
+import type { RuntimeSocket, SocketsModule } from '../../src/core/socket';
 import {
+	FtpActiveContextError,
+	FtpActivePort,
 	_sessionOverSocket,
 	parseEpsv,
 	parseListLine,
 	parseMdtm,
 	parsePasv,
-	parseReply
+	parseReply,
+	type FtpSession
 } from '../../src/ftp';
-import { mockConnection, type MockServerEnd } from '../mock-socket';
+import { _asActiveError } from '../../src/ftp/active';
+import { _ftpServerWith, ftpServer, memoryFileSystem } from '../../src/ftp/server';
+import { PeerLimiter } from '../../src/inbound/limit';
+import type { FlowInfo } from '../../src/inbound/types';
+import { fakeInbound, mockConnection, type MockServerEnd } from '../mock-socket';
 
 describe('parseReply', () => {
 	it('parses a single-line reply', () => {
@@ -673,5 +681,675 @@ describe('ftp removeAll', () => {
 			await session.removeAll('/dir');
 			expect(deletes).toEqual(['/dir/keep.txt']);
 		});
+	});
+});
+
+describe('ftp active mode', () => {
+	async function activeSession(
+		active: { address: string; port: number; listener: FtpActivePort },
+		body: (
+			session: Awaited<ReturnType<typeof _sessionOverSocket>>,
+			server: MockServerEnd
+		) => Promise<void>
+	) {
+		const { socket, server } = mockConnection();
+		const client = _sessionOverSocket(socket, { ...CONN, active, timeoutMs: 2000 });
+		const login = (async () => {
+			await server.writeLine('220 ready');
+			await server.readLine();
+			await server.writeLine('331 ok');
+			await server.readLine();
+			await server.writeLine('230 ok');
+			await server.readLine();
+			await server.writeLine('200 ok');
+		})();
+		const session = (await Promise.all([client, login]))[0];
+		await body(session, server);
+	}
+
+	it('announces the port with PORT, takes the server connection and lists over it', async () => {
+		const listener = new FtpActivePort();
+		await activeSession(
+			{ address: '203.0.113.7', port: 2101, listener },
+			async (session, server) => {
+				const data = fakeInbound('tcp', '203.0.113.7:2101');
+				const script = (async () => {
+					expect(await server.readLine()).toBe('PORT 203,0,113,7,8,53');
+					await server.writeLine('200 PORT ok');
+					expect(await server.readLine()).toBe('LIST');
+					// the server dials back before it answers 150
+					const held = listener.accept(data.socket, flowFor('203.0.113.9:4000'));
+					data.push(new TextEncoder().encode('-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n'));
+					data.end();
+					await server.writeLine('150 here it comes');
+					await server.writeLine('226 done');
+					return held;
+				})();
+				const [entries, held] = await Promise.all([session.list(), script]);
+				expect(entries.map((e) => e.name)).toEqual(['a.txt']);
+				// the handler returned once the session closed the data connection
+				await held;
+				expect(data.closes).toBe(1);
+			}
+		);
+	});
+
+	it('uploads over the accepted connection and half-closes it', async () => {
+		const listener = new FtpActivePort();
+		await activeSession(
+			{ address: '203.0.113.7', port: 2101, listener },
+			async (session, server) => {
+				const data = fakeInbound('tcp', '203.0.113.7:2101');
+				const script = (async () => {
+					expect(await server.readLine()).toBe('PORT 203,0,113,7,8,53');
+					await server.writeLine('200 ok');
+					expect(await server.readLine()).toBe('STOR up.txt');
+					const held = listener.accept(data.socket, flowFor('203.0.113.9:4000'));
+					await server.writeLine('150 ok');
+					await new Promise((r) => setTimeout(r, 10));
+					await server.writeLine('226 stored');
+					return held;
+				})();
+				const [, held] = await Promise.all([session.put('up.txt', 'hello'), script]);
+				await held;
+				expect(data.written.map((c) => new TextDecoder().decode(c))).toEqual(['hello']);
+			}
+		);
+	});
+
+	it('announces an IPv6 address with EPRT', async () => {
+		const listener = new FtpActivePort();
+		await activeSession(
+			{ address: '2001:db8::7', port: 2101, listener },
+			async (session, server) => {
+				const script = (async () => {
+					expect(await server.readLine()).toBe('EPRT |2|2001:db8::7|2101|');
+					await server.writeLine('500 no');
+				})();
+				await expect(session.list()).rejects.toBeInstanceOf(ProtocolError);
+				await script;
+			}
+		);
+	});
+
+	it('fails with a ProtocolError when the server refuses PORT, and frees the listener', async () => {
+		const listener = new FtpActivePort();
+		await activeSession(
+			{ address: '203.0.113.7', port: 2101, listener },
+			async (session, server) => {
+				const script = (async () => {
+					await server.readLine();
+					await server.writeLine('502 not implemented');
+				})();
+				await expect(session.nameList()).rejects.toBeInstanceOf(ProtocolError);
+				await script;
+			}
+		);
+		const stray = fakeInbound('tcp', '203.0.113.7:2101');
+		await listener.accept(stray.socket, flowFor('203.0.113.9:4000'));
+		expect(stray.closes).toBe(1);
+	});
+
+	it('times out when the server never connects', async () => {
+		const listener = new FtpActivePort();
+		await activeSession(
+			{ address: '203.0.113.7', port: 2101, listener },
+			async (session, server) => {
+				const script = (async () => {
+					await server.readLine();
+					await server.writeLine('200 ok');
+					await server.readLine();
+					await server.writeLine('150 ok');
+				})();
+				await expect(session.list()).rejects.toBeInstanceOf(TimeoutError);
+				await script;
+			}
+		);
+	}, 10000);
+});
+
+describe('ftp active mode used across requests', () => {
+	const runtimeMessage =
+		'Cannot perform I/O on behalf of a different request. I/O objects (such as streams, request/response bodies, and others) created in the context of one request handler cannot be accessed from a different request.';
+
+	// a data socket whose streams refuse like workerd's do outside the request that made them
+	function crossRequestSocket() {
+		const refuse = () => {
+			throw new Error(runtimeMessage);
+		};
+		const data = fakeInbound('tcp', '203.0.113.7:2101');
+		const socket = data.socket as {
+			readable: ReadableStream<Uint8Array>;
+			writable: WritableStream<Uint8Array>;
+		};
+		socket.readable = new ReadableStream({ pull: refuse });
+		socket.writable = new WritableStream({ write: refuse, close: refuse });
+		return data;
+	}
+
+	async function transfer(run: (session: FtpSession) => Promise<unknown>, command: string) {
+		const listener = new FtpActivePort();
+		const { socket, server } = mockConnection();
+		const login = (async () => {
+			await server.writeLine('220 ready');
+			await server.readLine();
+			await server.writeLine('331 ok');
+			await server.readLine();
+			await server.writeLine('230 ok');
+			await server.readLine();
+			await server.writeLine('200 ok');
+		})();
+		const [session] = await Promise.all([
+			_sessionOverSocket(socket, {
+				...CONN,
+				active: { address: '203.0.113.7', port: 2101, listener },
+				timeoutMs: 2000
+			}),
+			login
+		]);
+		const data = crossRequestSocket();
+		const script = (async () => {
+			await server.readLine();
+			await server.writeLine('200 ok');
+			expect(await server.readLine()).toBe(command);
+			void listener.accept(data.socket, flowFor('203.0.113.9:4000'));
+			await server.writeLine('150 ok');
+		})();
+		const [result] = await Promise.allSettled([run(session), script]);
+		return result;
+	}
+
+	it('raises FtpActiveContextError, not the runtime message, when a download reads the socket', async () => {
+		const result = await transfer((s) => s.list(), 'LIST');
+		expect(result.status).toBe('rejected');
+		const err = (result as PromiseRejectedResult).reason;
+		expect(err).toBeInstanceOf(FtpActiveContextError);
+		expect(err).toBeInstanceOf(ConnectionError);
+		expect(err.message).not.toMatch(/different request/);
+		expect(err.message).toMatch(/Durable Object/);
+		expect(err.cause.message).toBe(runtimeMessage);
+	});
+
+	it('raises FtpActiveContextError when an upload writes the socket', async () => {
+		const result = await transfer((s) => s.put('up.txt', 'hello'), 'STOR up.txt');
+		expect(result.status).toBe('rejected');
+		expect((result as PromiseRejectedResult).reason).toBeInstanceOf(FtpActiveContextError);
+	});
+
+	it('leaves other socket errors as they are', () => {
+		const other = new Error('connection reset');
+		expect(_asActiveError(other)).toBe(other);
+		expect(_asActiveError('text')).toBe('text');
+	});
+});
+
+describe('FtpActivePort', () => {
+	it('closes a connection that arrives with no transfer waiting', async () => {
+		const port = new FtpActivePort();
+		const stray = fakeInbound('tcp', '1.1.1.1:1');
+		await port.accept(stray.socket, flowFor('203.0.113.9:4000'));
+		expect(stray.closes).toBe(1);
+	});
+
+	it('closes a peer that allowFrom rejects and keeps waiting for the right one', async () => {
+		const port = new FtpActivePort({ allowFrom: (a) => a.startsWith('203.0.113.9:') });
+		const pending = port.expect(1000);
+		const intruder = fakeInbound('tcp', '1.1.1.1:1');
+		await port.accept(intruder.socket, flowFor('198.51.100.1:4000'));
+		expect(intruder.closes).toBe(1);
+		const right = fakeInbound('tcp', '1.1.1.1:1');
+		const held = port.accept(right.socket, flowFor('203.0.113.9:4000'));
+		const got = await pending.accepted;
+		expect(got.socket).toBe(right.socket);
+		got.release();
+		await held;
+	});
+
+	it('cancel stops waiting, so a later connection is closed', async () => {
+		const port = new FtpActivePort();
+		port.expect(1000).cancel();
+		const late = fakeInbound('tcp', '1.1.1.1:1');
+		await port.accept(late.socket, flowFor('203.0.113.9:4000'));
+		expect(late.closes).toBe(1);
+	});
+
+	it('rejects with TimeoutError when nothing connects', async () => {
+		const port = new FtpActivePort();
+		await expect(port.expect(10).accepted).rejects.toBeInstanceOf(TimeoutError);
+	});
+});
+
+function flowFor(remoteAddress: string): FlowInfo {
+	return { protocol: 'tcp', port: 2101, localAddress: '203.0.113.7:2101', remoteAddress };
+}
+
+async function drainText(stream: ReadableStream<Uint8Array>): Promise<string> {
+	const reader = stream.getReader();
+	const parts: string[] = [];
+	const decoder = new TextDecoder();
+	for (let r = await reader.read(); !r.done; r = await reader.read()) {
+		parts.push(decoder.decode(r.value, { stream: true }));
+	}
+	return parts.join('');
+}
+
+describe('memoryFileSystem', () => {
+	const text = drainText;
+	const body = (s: string) =>
+		new ReadableStream<Uint8Array>({
+			start(ctl) {
+				ctl.enqueue(new TextEncoder().encode(s));
+				ctl.close();
+			}
+		});
+
+	it('seeds files with their parent directories and lists one level', async () => {
+		const fs = memoryFileSystem({ '/a/b/c.txt': 'hi', '/top.bin': Uint8Array.of(1, 2, 3) });
+		expect((await fs.list('/')).map((e) => e.name).sort()).toEqual(['a', 'top.bin']);
+		expect((await fs.list('/a')).map((e) => [e.name, e.type])).toEqual([['b', 'dir']]);
+		expect(await fs.stat('/top.bin')).toMatchObject({ type: 'file', size: 3 });
+		expect(await fs.stat('/missing')).toBeNull();
+		await expect(fs.list('/top.bin')).rejects.toThrow(/no such directory/);
+		expect(await text(await fs.read('/a/b/c.txt'))).toBe('hi');
+		await expect(fs.read('/a')).rejects.toThrow(/no such file/);
+	});
+
+	it('writes, appends, deletes and refuses a write through a missing parent or onto a directory', async () => {
+		const fs = memoryFileSystem();
+		await fs.write('/f', body('one'), false);
+		await fs.write('/f', body('two'), true);
+		expect(await text(await fs.read('/f'))).toBe('onetwo');
+		await fs.write('/f', body('new'), false);
+		expect(await text(await fs.read('/f'))).toBe('new');
+		await fs.write('/g', body('appended to nothing'), true);
+		expect((await fs.stat('/g'))?.size).toBe(19);
+		await expect(fs.write('/nodir/f', body('x'), false)).rejects.toThrow();
+		await fs.mkdir('/d');
+		await expect(fs.write('/d', body('x'), false)).rejects.toThrow(/directory/);
+		await fs.delete('/f');
+		expect(await fs.stat('/f')).toBeNull();
+		await expect(fs.delete('/f')).rejects.toThrow();
+		await expect(fs.delete('/d')).rejects.toThrow();
+	});
+
+	it('makes and removes directories and renames a tree', async () => {
+		const fs = memoryFileSystem({ '/a/x.txt': 'x', '/a/sub/y.txt': 'y' });
+		await expect(fs.mkdir('/a')).rejects.toThrow(/exists/);
+		await expect(fs.mkdir('/no/parent')).rejects.toThrow();
+		await expect(fs.rmdir('/a')).rejects.toThrow(/not empty/);
+		await expect(fs.rmdir('/')).rejects.toThrow(/not empty/);
+		await fs.rename('/a', '/b');
+		expect(await fs.stat('/a')).toBeNull();
+		expect(await text(await fs.read('/b/sub/y.txt'))).toBe('y');
+		await expect(fs.rename('/b', '/b/inside')).rejects.toThrow(/itself/);
+		await expect(fs.rename('/missing', '/z')).rejects.toThrow();
+		await expect(fs.rename('/', '/z')).rejects.toThrow();
+		await expect(fs.rename('/b/x.txt', '/nodir/x.txt')).rejects.toThrow();
+		await fs.mkdir('/empty');
+		await fs.rmdir('/empty');
+		expect(await fs.stat('/empty')).toBeNull();
+	});
+});
+
+describe('ftpServer', () => {
+	const enc = (s: string) => new TextEncoder().encode(s);
+	const dec = (b: Uint8Array) => new TextDecoder().decode(b);
+	const tick = () => new Promise((r) => setTimeout(r, 0));
+	async function until(ok: () => boolean) {
+		for (let i = 0; i < 500 && !ok(); i++) await tick();
+		if (!ok()) throw new Error('condition not met');
+	}
+	const pair = () => {
+		const ab = new TransformStream<Uint8Array, Uint8Array>();
+		const ba = new TransformStream<Uint8Array, Uint8Array>();
+		return {
+			a: { readable: ba.readable, writable: ab.writable },
+			b: { readable: ab.readable, writable: ba.writable }
+		};
+	};
+	const readAll = drainText;
+
+	// a control connection against the server, with the data dials captured
+	async function start(
+		over: Partial<Parameters<typeof _ftpServerWith>[0]> = {},
+		cfg: { remote?: string | null; failDial?: boolean } = {}
+	) {
+		const dials: { address: unknown; peer: ReturnType<typeof pair>['b']; closed: () => number }[] =
+			[];
+		const load = async (): Promise<SocketsModule> => ({
+			connect: (address) => {
+				if (cfg.failDial) throw new Error('refused');
+				const p = pair();
+				let closed = 0;
+				dials.push({ address, peer: p.b, closed: () => closed });
+				return {
+					...p.a,
+					opened: Promise.resolve({}),
+					closed: new Promise<void>(() => {}),
+					close: async () => void closed++
+				} as unknown as RuntimeSocket;
+			}
+		});
+		const fs = memoryFileSystem({ '/pub/readme.txt': 'hello ftp', '/top.txt': 'top' });
+		const remote = cfg.remote === null ? '' : (cfg.remote ?? '198.51.100.7:40000');
+		const f = fakeInbound('tcp', '192.0.2.1:2121', remote);
+		const opts = {
+			authenticate: (u: string, p: string) => u === 'ops' && p === 'pw',
+			filesystem: fs,
+			...over
+		};
+		const run = Promise.resolve(
+			_ftpServerWith(opts, load)(
+				f.socket,
+				{ protocol: 'tcp', port: 2121, localAddress: '192.0.2.1:2121', remoteAddress: remote },
+				undefined,
+				undefined
+			)
+		);
+		const outcome = run.then(
+			() => undefined,
+			(e: unknown) => e
+		);
+		let seen = 0;
+		const next = async () => {
+			await until(() => f.written.length > seen);
+			return dec(f.written[seen++]!);
+		};
+		const send = async (line: string) => {
+			f.push(enc(`${line}\r\n`));
+			return next();
+		};
+		const login = async () => {
+			await send('USER ops');
+			return send('PASS pw');
+		};
+		return { f, fs, dials, run, outcome, next, send, login };
+	}
+
+	it('greets, logs in and says goodbye', async () => {
+		const s = await start();
+		expect(await s.next()).toBe('220 edgeport FTP server ready\r\n');
+		expect(await s.send('USER ops')).toBe('331 Password required\r\n');
+		expect(await s.send('PASS pw')).toBe('230 Logged in\r\n');
+		expect(await s.send('QUIT')).toBe('221 Goodbye\r\n');
+		await s.run;
+		expect(s.f.closes).toBe(1);
+	});
+
+	it('uses the configured banner and a login function that picks the file system', async () => {
+		const seen: unknown[] = [];
+		const s = await start({
+			banner: 'hello',
+			filesystem: async (user, flow) => {
+				seen.push(user, flow.port);
+				return memoryFileSystem({ '/mine': 'x' });
+			}
+		});
+		expect(await s.next()).toBe('220 hello\r\n');
+		await s.login();
+		expect(seen).toEqual(['ops', 2121]);
+		expect(await s.send('SIZE mine')).toBe('213 1\r\n');
+	});
+
+	it('rejects a wrong password, a PASS with no USER and commands before login', async () => {
+		const s = await start();
+		await s.next();
+		expect(await s.send('PASS pw')).toBe('503 Send USER first\r\n');
+		expect(await s.send('PWD')).toMatch(/^530 /);
+		await s.send('USER ops');
+		expect(await s.send('PASS nope')).toBe('530 Login incorrect\r\n');
+		expect(await s.send('LIST')).toMatch(/^530 /);
+		await s.send('USER ops');
+		expect(await s.send('PASS pw')).toBe('230 Logged in\r\n');
+		expect(await s.send('USER other')).toMatch(/^331/);
+		expect(await s.send('PWD')).toMatch(/^530 /);
+	});
+
+	it('hangs up after five failed logins', async () => {
+		const s = await start();
+		await s.next();
+		for (let i = 0; i < 4; i++) {
+			await s.send('USER ops');
+			expect(await s.send('PASS bad')).toBe('530 Login incorrect\r\n');
+		}
+		await s.send('USER ops');
+		s.f.push(enc('PASS bad\r\n'));
+		expect(await s.next()).toBe('530 Login incorrect\r\n');
+		expect(await s.next()).toBe('421 Too many failed logins\r\n');
+		await s.run;
+	});
+
+	it('answers the simple commands and refuses TLS, passive mode and the unknown', async () => {
+		const s = await start();
+		await s.next();
+		expect(await s.send('NOOP')).toMatch(/^200/);
+		expect(await s.send('SYST')).toBe('215 UNIX Type: L8\r\n');
+		expect(await s.send('feat')).toBe('211-Features:\r\n UTF8\r\n SIZE\r\n MDTM\r\n211 End\r\n');
+		expect(await s.send('OPTS UTF8 ON')).toMatch(/^200/);
+		expect(await s.send('OPTS MLST type')).toMatch(/^501/);
+		for (const c of ['AUTH TLS', 'PBSZ 0', 'PROT P']) expect(await s.send(c)).toMatch(/^534/);
+		await s.login();
+		for (const c of ['PASV', 'EPSV']) expect(await s.send(c)).toMatch(/^502 Passive/);
+		expect(await s.send('SITE CHMOD 777 x')).toBe('502 Command not implemented\r\n');
+		for (const [c, ok] of [
+			['TYPE I', true],
+			['TYPE A', true],
+			['TYPE A N', true],
+			['TYPE L 8', true],
+			['TYPE E', false],
+			['MODE S', true],
+			['MODE B', false],
+			['STRU F', true],
+			['STRU R', false]
+		] as const) {
+			expect(await s.send(c)).toMatch(ok ? /^200/ : /^504/);
+		}
+	});
+
+	it('walks directories and quotes a path that holds a quote', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		expect(await s.send('PWD')).toBe('257 "/" is the current directory\r\n');
+		expect(await s.send('CWD pub')).toMatch(/^250/);
+		expect(await s.send('PWD')).toMatch(/^257 "\/pub"/);
+		expect(await s.send('CWD readme.txt')).toMatch(/^550/);
+		expect(await s.send('CWD /nowhere')).toMatch(/^550/);
+		expect(await s.send('CDUP')).toMatch(/^250/);
+		expect(await s.send('CWD ../../..')).toMatch(/^250/);
+		expect(await s.send('MKD a"b')).toBe('257 "/a""b" created\r\n');
+		expect(await s.send('CWD /a"b')).toMatch(/^250/);
+		expect(await s.send('PWD')).toBe('257 "/a""b" is the current directory\r\n');
+	});
+
+	it('takes PORT and EPRT only for the client itself on a port of 1024 or more', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		expect(await s.send('PORT 198,51,100,7,156,64')).toMatch(/^200 PORT/);
+		expect(await s.send('EPRT |1|198.51.100.7|40000|')).toMatch(/^200 EPRT/);
+		expect(await s.send('PORT 198,51,100,8,156,64')).toMatch(/^501 The data address/);
+		expect(await s.send('PORT 198,51,100,7,0,80')).toMatch(/^501 The data address/);
+		expect(await s.send('EPRT |2|2001:db8::1|40000|')).toMatch(/^501 The data address/);
+		for (const bad of [
+			'PORT 1,2,3',
+			'PORT 1,2,3,4,5,300',
+			'PORT 300,2,3,4,5,6',
+			'PORT 1,2,3,4,0,0',
+			'EPRT |3|1.2.3.4|5000|',
+			'EPRT |1|1.2.3.4|99999|',
+			'EPRT |1|not-an-ip|5000|',
+			'EPRT garbage',
+			'EPRT'
+		]) {
+			expect(await s.send(bad)).toMatch(/^501 Bad address/);
+		}
+	});
+
+	it('takes a third-party data address only when allowed, and an IPv4-mapped peer as its IPv4 form', async () => {
+		const open = await start({ allowThirdPartyData: true });
+		await open.next();
+		await open.login();
+		expect(await open.send('PORT 192,0,2,99,0,80')).toMatch(/^200/);
+		const mapped = await start({}, { remote: '[::ffff:198.51.100.7]:40000' });
+		await mapped.next();
+		await mapped.login();
+		expect(await mapped.send('PORT 198,51,100,7,156,64')).toMatch(/^200/);
+		const v6 = await start({}, { remote: '[2001:db8::1]:40000' });
+		await v6.next();
+		await v6.login();
+		expect(await v6.send('EPRT |2|2001:db8::1|40000|')).toMatch(/^200/);
+		const unknown = await start({}, { remote: null });
+		await unknown.next();
+		await unknown.login();
+		expect(await unknown.send('PORT 198,51,100,7,156,64')).toMatch(/^501/);
+	});
+
+	it('sends a LIST in ls -l form over a dialed data connection, then 226', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		await s.send('PORT 198,51,100,7,156,64');
+		s.f.push(enc('LIST -la\r\n'));
+		expect(await s.next()).toMatch(/^150/);
+		await until(() => s.dials.length === 1);
+		expect(s.dials[0]!.address).toEqual({ hostname: '198.51.100.7', port: 40000 });
+		const listing = await readAll(s.dials[0]!.peer.readable);
+		expect(listing).toMatch(/^drwxr-xr-x 1 ftp ftp +0 [A-Z][a-z]{2} [ \d]\d [\d: ]{5} pub\r\n/);
+		expect(listing).toMatch(/-rw-r--r-- 1 ftp ftp +3 [A-Z][a-z]{2} [ \d]\d [\d:]{5} top.txt\r\n/);
+		expect(await s.next()).toMatch(/^226/);
+		expect(s.dials[0]!.closed()).toBe(1);
+	});
+
+	it('lists a path, a file and names only, and refuses a missing path or a missing PORT', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		expect(await s.send('LIST')).toMatch(/^425 Use PORT/);
+		await s.send('EPRT |1|198.51.100.7|40001|');
+		s.f.push(enc('NLST pub\r\n'));
+		expect(await s.next()).toMatch(/^150/);
+		await until(() => s.dials.length === 1);
+		expect(await readAll(s.dials[0]!.peer.readable)).toBe('readme.txt\r\n');
+		expect(await s.next()).toMatch(/^226/);
+		s.f.push(enc('LIST pub/readme.txt\r\n'));
+		expect(await s.next()).toMatch(/^150/);
+		await until(() => s.dials.length === 2);
+		expect(await readAll(s.dials[1]!.peer.readable)).toContain('readme.txt');
+		await s.next();
+		expect(await s.send('LIST /nowhere')).toMatch(/^550/);
+	});
+
+	it('downloads a file with RETR and refuses a missing file', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		expect(await s.send('RETR /pub/readme.txt')).toMatch(/^425/);
+		await s.send('PORT 198,51,100,7,156,64');
+		expect(await s.send('RETR /pub')).toMatch(/^550/);
+		s.f.push(enc('RETR /pub/readme.txt\r\n'));
+		expect(await s.next()).toMatch(/^150/);
+		await until(() => s.dials.length === 1);
+		expect(await readAll(s.dials[0]!.peer.readable)).toBe('hello ftp');
+		expect(await s.next()).toMatch(/^226/);
+	});
+
+	it('uploads with STOR, extends with APPE and reads the sizes and times back', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		await s.send('PORT 198,51,100,7,156,64');
+		for (const [i, verb] of ['STOR', 'APPE'].entries()) {
+			s.f.push(enc(`${verb} /up.txt\r\n`));
+			expect(await s.next()).toMatch(/^150/);
+			await until(() => s.dials.length === i + 1);
+			const w = s.dials[i]!.peer.writable.getWriter();
+			await w.write(enc(i === 0 ? 'abc' : 'def'));
+			await w.close();
+			expect(await s.next()).toMatch(/^226/);
+		}
+		expect(await s.send('SIZE up.txt')).toBe('213 6\r\n');
+		expect(await s.send('MDTM up.txt')).toMatch(/^213 \d{14}\r\n$/);
+		expect(await s.send('SIZE pub')).toMatch(/^550/);
+		expect(await s.send('MDTM missing')).toMatch(/^550/);
+	});
+
+	it('answers 425 when the data dial fails and 426 when a transfer breaks', async () => {
+		const down = await start({}, { failDial: true });
+		await down.next();
+		await down.login();
+		await down.send('PORT 198,51,100,7,156,64');
+		down.f.push(enc('LIST\r\n'));
+		expect(await down.next()).toMatch(/^150/);
+		expect(await down.next()).toMatch(/^425 Can't open/);
+
+		const s = await start();
+		await s.next();
+		await s.login();
+		await s.send('PORT 198,51,100,7,156,64');
+		s.f.push(enc('STOR /no/such/dir/f\r\n'));
+		expect(await s.next()).toMatch(/^150/);
+		await until(() => s.dials.length === 1);
+		expect(await s.next()).toMatch(/^426/);
+		expect(s.dials[0]!.closed()).toBe(1);
+	});
+
+	it('manages files and directories, and answers 550 when the store refuses', async () => {
+		const s = await start();
+		await s.next();
+		await s.login();
+		expect(await s.send('MKD d')).toMatch(/^257 "\/d" created/);
+		expect(await s.send('MKD d')).toMatch(/^550/);
+		expect(await s.send('RNFR top.txt')).toMatch(/^350/);
+		expect(await s.send('RNTO d/moved.txt')).toMatch(/^250/);
+		expect(await s.send('RNTO d/again.txt')).toMatch(/^503/);
+		expect(await s.send('RNFR nothing')).toMatch(/^550/);
+		expect(await s.send('DELE d/moved.txt')).toMatch(/^250/);
+		expect(await s.send('DELE d/moved.txt')).toMatch(/^550/);
+		expect(await s.send('RMD d')).toMatch(/^250/);
+		expect(await s.send('RMD d')).toMatch(/^550/);
+	});
+
+	it('hangs up on an idle client, a too-long line and a client over its connection budget', async () => {
+		const idle = await start({ idleTimeoutMs: 20 });
+		await idle.next();
+		// workerd's clock moves only across a real wait, not across zero-delay ticks
+		await new Promise((r) => setTimeout(r, 60));
+		expect(await idle.next()).toBe('421 Idle timeout\r\n');
+		await idle.run;
+
+		const long = await start();
+		await long.next();
+		long.f.push(new Uint8Array(5000).fill(0x41));
+		expect(await long.next()).toMatch(/^500/);
+		await long.run;
+
+		const limiter = new PeerLimiter({ limit: 1, windowMs: 60_000 });
+		await start({ limiter });
+		const second = await start({ limiter });
+		expect(await second.next()).toMatch(/^421 Too many/);
+		await second.run;
+	});
+
+	it('rejects the invocation when the file system factory itself fails', async () => {
+		const s = await start({
+			filesystem: () => {
+				throw new Error('store unavailable');
+			}
+		});
+		await s.next();
+		await s.send('USER ops');
+		s.f.push(enc('PASS pw\r\n'));
+		expect(String(await s.outcome)).toMatch(/store unavailable/);
+	});
+
+	it('ends when the client closes the control connection, and builds from the public factory', async () => {
+		const s = await start();
+		await s.next();
+		s.f.end();
+		await s.run;
+		expect(typeof ftpServer({ authenticate: () => true, filesystem: memoryFileSystem() })).toBe(
+			'function'
+		);
 	});
 });

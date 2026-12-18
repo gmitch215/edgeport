@@ -21,12 +21,19 @@ import {
 	parseKexInit
 } from '../../src/kex';
 import { sudo, sudoExec } from '../../src/ssh';
-import { SshConnection, type ChannelExit, type SshTerminalModes } from '../../src/ssh/connection';
+import {
+	SshConnection,
+	type ChannelExit,
+	type SshChannel,
+	type SshTerminalModes
+} from '../../src/ssh/connection';
 import * as sshIndex from '../../src/ssh/index';
 import {
 	Session,
 	type ExecResult,
 	type SshChannelHandle,
+	type SshForwardHandler,
+	type SshRemoteForward,
 	type SshSession,
 	type SshTerminalHandle,
 	type SshTerminalSession
@@ -1481,6 +1488,13 @@ class LoggingSession implements SshSession {
 	forwardOut(host: string, port: number): Promise<SshChannelHandle> {
 		return this.inner.forwardOut(host, port);
 	}
+	forwardIn(
+		bindAddress: string,
+		bindPort: number,
+		handler: SshForwardHandler
+	): Promise<SshRemoteForward> {
+		return this.inner.forwardIn(bindAddress, bindPort, handler);
+	}
 	rekey(): Promise<void> {
 		return this.inner.rekey();
 	}
@@ -1932,5 +1946,184 @@ describe('SshChannel receive window (RFC 4254 5.2)', () => {
 		await theirs.ch.stderr.cancel();
 		await settle();
 		expect(theirs.granted()).toBe(0);
+	});
+});
+
+describe('remote forward (RFC 4254 7.1, ssh -R)', () => {
+	const requestReply = (type: number, port?: number) => {
+		const w = new SshWriter().byte(type);
+		if (port !== undefined) w.uint32(port);
+		return w.bytes();
+	};
+	const forwardedOpen = (remoteId: number, port: number, type = 'forwarded-tcpip') => {
+		const w = new SshWriter().byte(Msg.CHANNEL_OPEN).string(type).uint32(remoteId);
+		w.uint32(2 * 1024 * 1024).uint32(32 * 1024);
+		if (type === 'forwarded-tcpip')
+			w.string('127.0.0.1').uint32(port).string('203.0.113.5').uint32(40000);
+		return w.bytes();
+	};
+	const requests = (sent: Uint8Array[], name: string) =>
+		sent.filter((p) => {
+			if (p[0] !== Msg.GLOBAL_REQUEST) return false;
+			const r = new SshReader(p);
+			r.byte();
+			return r.stringUtf8() === name;
+		});
+	const over = (t: FakeTransport) => new SshConnection(t as unknown as SshTransport);
+	const settle = () => new Promise((r) => setTimeout(r, 5));
+
+	it('asks for the bind address and port with want-reply and returns the port asked for', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const fwdP = conn.forwardIn('127.0.0.1', 2300, () => {});
+		await tick();
+		const [req] = requests(t.sent, 'tcpip-forward');
+		const r = new SshReader(req!);
+		r.byte();
+		r.stringUtf8();
+		expect(r.boolean()).toBe(true);
+		expect(r.stringUtf8()).toBe('127.0.0.1');
+		expect(r.uint32()).toBe(2300);
+		t.inject(requestReply(Msg.REQUEST_SUCCESS));
+		const fwd = await fwdP;
+		expect(fwd.port).toBe(2300);
+		await conn.close();
+	});
+
+	it('takes the port the server reports when asked for port 0', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const fwdP = conn.forwardIn('127.0.0.1', 0, () => {});
+		await tick();
+		t.inject(requestReply(Msg.REQUEST_SUCCESS, 41234));
+		expect((await fwdP).port).toBe(41234);
+		await conn.close();
+	});
+
+	it('rejects a refused forward and routes nothing to it', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const handler = vi.fn();
+		const fwdP = conn.forwardIn('127.0.0.1', 2301, handler);
+		await tick();
+		t.inject(requestReply(Msg.REQUEST_FAILURE));
+		await expect(fwdP).rejects.toThrow(ProtocolError);
+		t.inject(forwardedOpen(7, 2301));
+		await settle();
+		expect(handler).not.toHaveBeenCalled();
+		expect(t.sent.some((p) => p[0] === Msg.CHANNEL_OPEN_FAILURE)).toBe(true);
+		await conn.close();
+	});
+
+	it('confirms a forwarded connection and hands its channel to the handler', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const handled: SshChannel[] = [];
+		const fwdP = conn.forwardIn('127.0.0.1', 2302, (ch) => {
+			handled.push(ch as SshChannel);
+		});
+		await tick();
+		t.inject(requestReply(Msg.REQUEST_SUCCESS));
+		await fwdP;
+		t.inject(forwardedOpen(9, 2302));
+		await settle();
+		const ch = handled[0]!;
+		const confirm = t.sent.find((p) => p[0] === Msg.CHANNEL_OPEN_CONFIRMATION)!;
+		const r = new SshReader(confirm);
+		r.byte();
+		expect(r.uint32()).toBe(9); // the server's channel id
+		expect(r.uint32()).toBe(ch.localId);
+		// data from the server reaches the channel; writes go back as CHANNEL_DATA to the server
+		t.inject(new SshWriter().byte(Msg.CHANNEL_DATA).uint32(ch.localId).string('ping').bytes());
+		const reader = ch.stdout.getReader();
+		expect(new TextDecoder().decode((await reader.read()).value)).toBe('ping');
+		await ch.write('pong');
+		const data = t.sent.filter((p) => p[0] === Msg.CHANNEL_DATA).pop()!;
+		const d = new SshReader(data);
+		d.byte();
+		expect(d.uint32()).toBe(9);
+		expect(new TextDecoder().decode(d.string())).toBe('pong');
+		await conn.close();
+	});
+
+	it('refuses a forwarded connection on a port it did not ask for, and an unknown channel type', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const handler = vi.fn();
+		const fwdP = conn.forwardIn('127.0.0.1', 2303, handler);
+		await tick();
+		t.inject(requestReply(Msg.REQUEST_SUCCESS));
+		await fwdP;
+		t.inject(forwardedOpen(11, 9999));
+		t.inject(forwardedOpen(12, 2303, 'x11'));
+		await settle();
+		const failures = t.sent
+			.filter((p) => p[0] === Msg.CHANNEL_OPEN_FAILURE)
+			.map((p) => {
+				const r = new SshReader(p);
+				r.byte();
+				return [r.uint32(), r.uint32()];
+			});
+		expect(failures).toEqual([
+			[11, 1],
+			[12, 3]
+		]);
+		expect(handler).not.toHaveBeenCalled();
+		await conn.close();
+	});
+
+	it('closes the channel when the handler throws', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const fwdP = conn.forwardIn('127.0.0.1', 2304, () => {
+			throw new Error('boom');
+		});
+		await tick();
+		t.inject(requestReply(Msg.REQUEST_SUCCESS));
+		await fwdP;
+		t.inject(forwardedOpen(13, 2304));
+		await settle();
+		const close = new SshReader(t.sent.find((p) => p[0] === Msg.CHANNEL_CLOSE)!);
+		close.byte();
+		expect(close.uint32()).toBe(13);
+		await conn.close();
+	});
+
+	it('cancel stops the listener on the server and refuses later connections', async () => {
+		const t = new FakeTransport();
+		const conn = over(t);
+		const handler = vi.fn();
+		const fwdP = conn.forwardIn('127.0.0.1', 2305, handler);
+		await tick();
+		t.inject(requestReply(Msg.REQUEST_SUCCESS));
+		const fwd = await fwdP;
+		const cancelP = fwd.cancel();
+		await tick();
+		const [cancel] = requests(t.sent, 'cancel-tcpip-forward');
+		expect(cancel).toBeDefined();
+		t.inject(requestReply(Msg.REQUEST_SUCCESS));
+		await cancelP;
+		t.inject(forwardedOpen(14, 2305));
+		await settle();
+		expect(handler).not.toHaveBeenCalled();
+		await conn.close();
+	});
+
+	it('keeps keepalive replies out of the forward replies', async () => {
+		vi.useFakeTimers();
+		try {
+			const t = new FakeTransport();
+			const conn = over(t);
+			conn._keepAlive(1000, 3);
+			await vi.advanceTimersByTimeAsync(1000); // one keepalive is in flight
+			const fwdP = conn.forwardIn('127.0.0.1', 0, () => {});
+			await vi.advanceTimersByTimeAsync(0);
+			t.inject(requestReply(Msg.REQUEST_SUCCESS)); // answers the keepalive
+			t.inject(requestReply(Msg.REQUEST_SUCCESS, 4444)); // answers the forward
+			expect((await fwdP).port).toBe(4444);
+			await conn.close();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ProtocolError } from '../../src/core';
+import { PeerLimiter } from '../../src/inbound/limit';
 import {
 	_formatRfc5424,
 	_frame,
@@ -7,13 +8,16 @@ import {
 	computePri,
 	connect,
 	Facility,
+	parseSyslog,
 	resolveFacility,
 	resolveSeverity,
 	send,
 	Severity,
-	type SyslogConnectOptions
+	syslogReceiver,
+	type SyslogConnectOptions,
+	type SyslogMessage
 } from '../../src/syslog/index';
-import { mockConnection, type MockServerEnd } from '../mock-socket';
+import { mockConnection, serveTcp, serveUdp, type MockServerEnd } from '../mock-socket';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -309,5 +313,163 @@ describe('syslog severity shortcuts', () => {
 		const [, body] = await Promise.all([clientFlow(), readLfFrame(server)]);
 		// local0(16) * 8 + warning(4) = 132
 		expect(body).toBe('<132>1 2025-01-01T00:00:00Z - api - - [meta@1 pct="92"] disk almost full');
+	});
+});
+
+describe('parseSyslog', () => {
+	it('reads an RFC 5424 line with its header fields and structured data', () => {
+		const m = parseSyslog(
+			'<165>1 2026-12-18T12:00:00.003Z web01 sshd 811 ID47 [exampleSDID@32473 iut="3" src="a b"][meta@1 k="v"] failed login'
+		);
+		expect(m).toMatchObject({
+			facility: 20,
+			severity: 5,
+			format: '5424',
+			timestamp: '2026-12-18T12:00:00.003Z',
+			hostname: 'web01',
+			appName: 'sshd',
+			procId: '811',
+			msgId: 'ID47',
+			message: 'failed login'
+		});
+		expect(m.structuredData).toEqual([
+			{ id: 'exampleSDID@32473', params: { iut: '3', src: 'a b' } },
+			{ id: 'meta@1', params: { k: 'v' } }
+		]);
+	});
+
+	it('treats NIL fields as absent, strips a BOM and keeps the escapes in a value', () => {
+		const m = parseSyslog('<13>1 - - - - - - \uFEFFhello world');
+		expect(m).toMatchObject({ format: '5424', message: 'hello world', structuredData: [] });
+		expect(m.timestamp).toBeUndefined();
+		expect(m.hostname).toBeUndefined();
+		const e = parseSyslog('<13>1 t h a p m [x@1 q="a\\"b\\\\c\\]d"] text');
+		expect(e.structuredData).toEqual([{ id: 'x@1', params: { q: 'a"b\\c]d' } }]);
+		expect(parseSyslog('<13>1 t h a p m -').message).toBe('');
+	});
+
+	it('reads an RFC 3164 line, with or without a pid, and a line with no tag colon', () => {
+		const a = parseSyslog('<34>Dec 18 12:00:00 web01 su[411]: on /dev/pts/8');
+		expect(a).toMatchObject({
+			facility: 4,
+			severity: 2,
+			format: '3164',
+			timestamp: 'Dec 18 12:00:00',
+			hostname: 'web01',
+			appName: 'su',
+			procId: '411',
+			message: 'on /dev/pts/8'
+		});
+		const b = parseSyslog('<13>Dec  8 01:02:03 host logger: hi');
+		expect(b).toMatchObject({ timestamp: 'Dec  8 01:02:03', appName: 'logger', message: 'hi' });
+		expect(b.procId).toBeUndefined();
+		expect(parseSyslog('<13>Dec 18 12:00:00 host tag hello').message).toBe('hello');
+	});
+
+	it('keeps the priority of a line it cannot read further and defaults one without', () => {
+		const a = parseSyslog('<14>just some text');
+		expect(a).toMatchObject({
+			facility: 1,
+			severity: 6,
+			format: '3164',
+			message: 'just some text'
+		});
+		// a malformed structured data element falls back to the plain reading
+		const b = parseSyslog('<14>1 t h a p m [broken text');
+		expect(b.format).toBe('3164');
+		expect(b.message).toBe('1 t h a p m [broken text');
+		for (const line of ['plain text', '<192>1 t h a p m - x', '<>x']) {
+			expect(parseSyslog(line)).toMatchObject({
+				facility: 1,
+				severity: 5,
+				format: 'raw',
+				message: line
+			});
+		}
+		// a value that never closes, and a name with no value
+		expect(parseSyslog('<14>1 t h a p m [x@1 q="open').format).toBe('3164');
+		expect(parseSyslog('<14>1 t h a p m [x@1 q] z').format).toBe('3164');
+		expect(parseSyslog('<14>1 t h a p m [x@1 q="v" z').format).toBe('3164');
+		expect(parseSyslog('<14>1 t h a p m [x@1 q="v"').format).toBe('3164');
+		expect(parseSyslog('<14>1 t h a p').format).toBe('3164');
+		expect(parseSyslog('<14>1 t h a p m notsd').format).toBe('3164');
+	});
+});
+
+describe('syslogReceiver', () => {
+	const collect = () => {
+		const got: SyslogMessage[] = [];
+		const flows: string[] = [];
+		return {
+			got,
+			flows,
+			opts: {
+				onMessage: (m: SyslogMessage, flow: { remoteAddress: string }) => {
+					got.push(m);
+					flows.push(flow.remoteAddress);
+				}
+			}
+		};
+	};
+	const bytes = (s: string) => encoder.encode(s);
+
+	it('takes one message per UDP datagram, drops its CRLF, never replies', async () => {
+		const c = collect();
+		const replies = await serveUdp(syslogReceiver(c.opts), [
+			bytes('<13>Dec 18 12:00:00 h t: one\r\n'),
+			bytes('<14>two')
+		]);
+		expect(replies).toEqual([]);
+		expect(c.got.map((m) => m.message)).toEqual(['one', 'two']);
+		expect(c.flows).toEqual(['203.0.113.9:5555', '203.0.113.9:5555']);
+	});
+
+	it('limits UDP datagrams per client', async () => {
+		const c = collect();
+		const limiter = new PeerLimiter({ limit: 1, windowMs: 60_000 });
+		await serveUdp(syslogReceiver({ ...c.opts, limiter }), [bytes('<13>a'), bytes('<13>b')]);
+		expect(c.got.length).toBe(1);
+	});
+
+	it('reads octet-counted TCP frames split across chunks and handles multibyte text', async () => {
+		const c = collect();
+		const one = '<13>1 t h a p m - caf\u00e9';
+		const two = '<13>1 t h a p m - second';
+		const wire = bytes(`${bytes(one).length} ${one}${two.length} ${two}`);
+		await serveTcp(syslogReceiver(c.opts), [wire.slice(0, 4), wire.slice(4, 30), wire.slice(30)]);
+		expect(c.got.map((m) => m.message)).toEqual(['caf\u00e9', 'second']);
+	});
+
+	it('reads LF frames with CRLF, skips blank lines and takes a final line with no newline', async () => {
+		const c = collect();
+		await serveTcp(syslogReceiver(c.opts), [bytes('\n<13>a\r\n\r\n<13>b\n<13>'), bytes('c')]);
+		expect(c.got.map((m) => m.message)).toEqual(['a', 'b', 'c']);
+	});
+
+	it('closes a TCP connection on a bad length prefix, an over-size frame or a line with no end', async () => {
+		const c = collect();
+		const handler = syslogReceiver({ ...c.opts, maxMessageBytes: 64 });
+		await serveTcp(handler, [bytes('12x34 abc')]);
+		await serveTcp(handler, [bytes('99999999 abc')]);
+		await serveTcp(handler, [bytes('1234567890123 ')]);
+		await serveTcp(handler, [bytes('<13>' + 'x'.repeat(100))]);
+		await serveTcp(handler, [bytes('5')]);
+		await serveTcp(handler, [bytes('5 ab')]);
+		await serveTcp(handler, [bytes('123456789012')]);
+		expect(c.got).toEqual([]);
+	});
+
+	it('stops an octet-counted connection once the client is over its budget', async () => {
+		const c = collect();
+		const limiter = new PeerLimiter({ limit: 1, windowMs: 60_000 });
+		await serveTcp(syslogReceiver({ ...c.opts, limiter }), [bytes('4 <13>4 <14>')]);
+		expect(c.got.length).toBe(1);
+	});
+
+	it('stops a TCP connection once the client is over its budget', async () => {
+		const c = collect();
+		const limiter = new PeerLimiter({ limit: 2, windowMs: 60_000 });
+		await serveTcp(syslogReceiver({ ...c.opts, limiter }), [bytes('<13>a\n<13>b\n<13>c\n<13>d\n')]);
+		expect(c.got.map((m) => m.message)).toEqual(['a', 'b']);
 	});
 });
