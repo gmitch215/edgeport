@@ -29,51 +29,24 @@ import {
 	type SshSession
 } from '../ssh/index.js';
 import { SshReader, SshWriter } from '../wire.js';
+import { Attr, PFlags, Pkt, Status } from './protocol.js';
 
-/** SFTP packet types. */
-export const Pkt = {
-	INIT: 1,
-	VERSION: 2,
-	OPEN: 3,
-	CLOSE: 4,
-	READ: 5,
-	WRITE: 6,
-	SETSTAT: 9,
-	OPENDIR: 11,
-	READDIR: 12,
-	REMOVE: 13,
-	MKDIR: 14,
-	RMDIR: 15,
-	REALPATH: 16,
-	STAT: 17,
-	RENAME: 18,
-	STATUS: 101,
-	HANDLE: 102,
-	DATA: 103,
-	NAME: 104,
-	ATTRS: 105
-} as const;
-
-/** SFTP open flags. */
-export const PFlags = { READ: 0x1, WRITE: 0x2, CREAT: 0x8, TRUNC: 0x10 };
-/** SFTP status codes. */
-export const Status = { OK: 0, EOF: 1, NO_SUCH_FILE: 2, FAILURE: 4 };
-/** SFTP attribute flags. */
-export const Attr = {
-	SIZE: 0x1,
-	UIDGID: 0x2,
-	PERMISSIONS: 0x4,
-	ACMODTIME: 0x8
-};
+export { Attr, PFlags, Pkt, Status } from './protocol.js';
 const READ_CHUNK = 32 * 1024;
 
 /** File attributes returned by stat/list. */
 export interface SftpAttrs {
+	/** Size in bytes. */
 	size?: number;
+	/** Owner user id. */
 	uid?: number;
+	/** Owner group id. */
 	gid?: number;
+	/** The POSIX permission and file type bits. */
 	permissions?: number;
+	/** Access time in seconds since the Unix epoch. */
 	atime?: number;
+	/** Modification time in seconds since the Unix epoch. */
 	mtime?: number;
 	/** Whether the entry is a directory (derived from the permission bits). */
 	isDirectory: boolean;
@@ -81,8 +54,11 @@ export interface SftpAttrs {
 
 /** A directory entry from {@link SftpSession.list}. */
 export interface SftpEntry {
+	/** The entry's name within its directory. */
 	filename: string;
+	/** The server's `ls -l` style line for the entry. */
 	longname: string;
+	/** The entry's attributes. */
 	attrs: SftpAttrs;
 }
 
@@ -217,10 +193,12 @@ class Sftp implements SftpSession {
 	}
 
 	async init(): Promise<void> {
-		await this.#sendRaw(new SshWriter().byte(Pkt.INIT).uint32(3).bytes());
-		const version = await new Promise<number>(
+		// the waiter goes in first: a server that answers at once must not beat it
+		const reply = new Promise<number>(
 			(resolve, reject) => (this.#versionWaiter = { resolve, reject })
 		);
+		await this.#sendRaw(new SshWriter().byte(Pkt.INIT).uint32(3).bytes());
+		const version = await reply;
 		if (version < 3) throw new ProtocolError(`server SFTP version ${version} < 3`);
 	}
 
@@ -649,3 +627,12 @@ export async function _sessionOverChannel(channel: SshChannelHandle): Promise<Sf
 	await sftp.init();
 	return sftp;
 }
+
+export {
+	memorySftpFileSystem,
+	SftpStatusError,
+	sftpSubsystem,
+	type SftpFileEntry,
+	type SftpFileSystem,
+	type SftpSubsystemOptions
+} from './server.js';
