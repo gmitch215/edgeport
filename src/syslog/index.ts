@@ -47,13 +47,21 @@ const encoder = new TextEncoder();
  * ```
  */
 export enum Severity {
+	/** The system is unusable. */
 	emerg = 0,
+	/** Act at once. */
 	alert = 1,
+	/** Critical condition. */
 	crit = 2,
+	/** Error condition. */
 	error = 3,
+	/** Warning condition. */
 	warning = 4,
+	/** Normal but significant condition. */
 	notice = 5,
+	/** Informational message. */
 	info = 6,
+	/** Debug-level message. */
 	debug = 7
 }
 
@@ -73,29 +81,53 @@ export enum Severity {
  * ```
  */
 export enum Facility {
+	/** Kernel messages. */
 	kern = 0,
+	/** User-level messages. */
 	user = 1,
+	/** Mail system. */
 	mail = 2,
+	/** System daemons. */
 	daemon = 3,
+	/** Security and authorization messages. */
 	auth = 4,
+	/** Messages from syslogd itself. */
 	syslog = 5,
+	/** Line printer subsystem. */
 	lpr = 6,
+	/** Network news subsystem. */
 	news = 7,
+	/** UUCP subsystem. */
 	uucp = 8,
+	/** Clock daemon (cron). */
 	cron = 9,
+	/** Private security and authorization messages. */
 	authpriv = 10,
+	/** FTP daemon. */
 	ftp = 11,
+	/** NTP subsystem. */
 	ntp = 12,
+	/** Log audit. */
 	audit = 13,
+	/** Log alert. */
 	alert = 14,
+	/** Clock daemon (a second one, code 15). */
 	clock = 15,
+	/** Local use 0. */
 	local0 = 16,
+	/** Local use 1. */
 	local1 = 17,
+	/** Local use 2. */
 	local2 = 18,
+	/** Local use 3. */
 	local3 = 19,
+	/** Local use 4. */
 	local4 = 20,
+	/** Local use 5. */
 	local5 = 21,
+	/** Local use 6. */
 	local6 = 22,
+	/** Local use 7. */
 	local7 = 23
 }
 
@@ -649,3 +681,5 @@ export async function send(opts: SyslogConnectOptions & LogOptions): Promise<voi
 		await session.close();
 	}
 }
+
+export * from './server.js';
