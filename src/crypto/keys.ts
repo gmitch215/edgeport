@@ -10,6 +10,7 @@
  */
 import { AuthError, ProtocolError } from '../core/errors.js';
 import { SshReader, SshWriter } from '../wire.js';
+import { Der } from './asn1.js';
 import { parseOpenSshKey } from './openssh-key.js';
 import { decryptPkcs8 } from './pkcs8.js';
 
@@ -224,6 +225,12 @@ async function fromPrivateCryptoKey(
 	throw new ProtocolError(`unsupported private key type ${jwk.kty}`);
 }
 
+const PKCS8_ALGORITHM: Record<string, string> = {
+	'1.3.101.112': 'Ed25519',
+	'1.2.840.10045.2.1': 'ECDSA',
+	'1.2.840.113549.1.1.1': 'RSA'
+};
+
 // imports a PKCS8 PEM by trying each supported algorithm (PKCS8 carries the OID, but the
 // WebCrypto import needs the algorithm named up front, so we attempt each)
 async function importPkcs8(der: Uint8Array): Promise<CryptoKey> {
@@ -235,7 +242,18 @@ async function importPkcs8(der: Uint8Array): Promise<CryptoKey> {
 		{ name: 'ECDSA', params: { name: 'ECDSA', namedCurve: 'P-256' } },
 		{ name: 'RSA', params: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-512' } }
 	];
-	for (const a of attempts) {
+	// workerd accepts an EC or RSA key under the Ed25519 name and fails later on export, so the
+	// algorithm identifier picks the one attempt when it can be read
+	let oid = '';
+	try {
+		const root = new Der(der).sequence();
+		root.integer();
+		oid = root.sequence().oid();
+	} catch {
+		// not readable: fall back to trying each
+	}
+	const named = attempts.filter((a) => a.name === PKCS8_ALGORITHM[oid]);
+	for (const a of named.length ? named : attempts) {
 		try {
 			return await crypto.subtle.importKey('pkcs8', der as BufferSource, a.params as any, true, [
 				'sign'

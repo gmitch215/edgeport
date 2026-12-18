@@ -12,16 +12,27 @@
  * @author Gregory Mitchell
  * @since 1.0.0
  */
-import { Msg } from '../../constants.js';
+import { Msg, SERVER_IDENTIFICATION } from '../../constants.js';
 import { ConnectionError, ProtocolError } from '../../core/errors.js';
 import type { FramedReader, FramedWriter } from '../../core/framing.js';
 import type { CoreSocket } from '../../core/socket.js';
 import { cipherSizes, createPacketCipher } from '../../crypto/cipher.js';
-import { verifyHostSignature } from '../../crypto/keys.js';
+import { verifyHostSignature, type UserKey } from '../../crypto/keys.js';
 import { NoneCipher, type PacketCipher } from '../../crypto/packet.js';
 import { computeExchangeHash, deriveSessionKeys } from '../../kex/exchange-hash.js';
 import { createKex } from '../../kex/index.js';
-import { buildKexInit, negotiate, parseKexInit, type AlgorithmPrefs } from '../../kex/kexinit.js';
+import {
+	buildKexInit,
+	buildServerKexInit,
+	firstKexPacketFollows,
+	negotiate,
+	negotiateServer,
+	parseKexInit,
+	STRICT_KEX_CLIENT,
+	STRICT_KEX_SERVER,
+	type AlgorithmPrefs,
+	type ServerAlgorithms
+} from '../../kex/kexinit.js';
 import { SshReader, SshWriter } from '../../wire.js';
 import { readIdentification, sendIdentification } from './identification.js';
 
@@ -35,6 +46,14 @@ export interface HostKeyVerifier {
 export interface TransportOptions {
 	algorithms?: AlgorithmPrefs;
 	hostKey?: HostKeyVerifier;
+}
+
+/** Options controlling the server side of the transport handshake. */
+export interface ServerTransportOptions {
+	/** The keys the server signs with; the offered host-key algorithms are theirs. */
+	hostKeys: UserKey[];
+	/** Optional narrowing of the offered kex, cipher and MAC lists. */
+	algorithms?: Omit<ServerAlgorithms, 'hostKey'>;
 }
 
 // in-flight rekey bookkeeping
@@ -66,6 +85,9 @@ export class SshTransport {
 	#rekeyGate: Promise<void> | null = null;
 	#writeChain: Promise<void> = Promise.resolve();
 	#packetsRead = 0;
+	#serverOpts: ServerTransportOptions | null = null;
+	#strict = false;
+	#inKex = false;
 	/** Re-exchange keys after roughly this many bytes flow; 0 disables auto-rekey. */
 	rekeyThresholdBytes = DEFAULT_REKEY_BYTES;
 	/** The session identifier (H of the first kex); set after the handshake. */
@@ -77,6 +99,16 @@ export class SshTransport {
 	 */
 	get packetsRead(): number {
 		return this.#packetsRead;
+	}
+
+	/**
+	 * Whether strict key exchange (the Terrapin mitigation, CVE-2023-48795) was negotiated: both
+	 * sides offered it in their first KEXINIT. Meaningful after the handshake.
+	 *
+	 * @since 1.2.0
+	 */
+	get strictKex(): boolean {
+		return this.#strict;
 	}
 
 	constructor(private readonly socket: CoreSocket) {
@@ -112,11 +144,17 @@ export class SshTransport {
 			this.#packetsRead++;
 			this.#account(payload.length);
 			const type = payload[0];
-			if (type === Msg.IGNORE || type === Msg.DEBUG) continue;
+			if (type === Msg.IGNORE || type === Msg.DEBUG) {
+				// strict key exchange allows no extra packets before the keys are installed
+				if (this.#strict && this.#inKex)
+					throw new ProtocolError('unexpected packet during strict kex');
+				continue;
+			}
 			if (type === Msg.DISCONNECT) {
 				const r = new SshReader(payload);
 				r.byte();
-				throw new ConnectionError(`server disconnected (${r.uint32()}): ${r.stringUtf8()}`, {
+				const who = this.#serverOpts ? 'client' : 'server';
+				throw new ConnectionError(`${who} disconnected (${r.uint32()}): ${r.stringUtf8()}`, {
 					protocol: 'ssh'
 				});
 			}
@@ -141,6 +179,9 @@ export class SshTransport {
 		for (;;) {
 			const p = await this.#readRaw();
 			if (p[0] === type) return p;
+			if (this.#strict && this.#inKex) {
+				throw new ProtocolError(`strict kex: unexpected message ${p[0]}, wanted ${type}`);
+			}
 			if (p[0] === Msg.GLOBAL_REQUEST) {
 				await this.send(new SshWriter().byte(Msg.REQUEST_FAILURE).bytes());
 				continue;
@@ -153,13 +194,144 @@ export class SshTransport {
 	/** Runs the full client handshake to the point of installed session keys. */
 	async handshake(opts: TransportOptions = {}): Promise<void> {
 		this.#opts = opts;
+		this.#inKex = true;
 		this.#vClient = await sendIdentification(this.#writer);
 		this.#vServer = await readIdentification(this.#reader);
 
-		const iClient = buildKexInit(opts.algorithms);
+		const iClient = buildKexInit(opts.algorithms, true);
 		await this.send(iClient);
 		const iServer = await this.#expect(Msg.KEXINIT);
+		this.#strict = parseKexInit(iServer).kex.includes(STRICT_KEX_SERVER);
+		// a packet ahead of the server's KEXINIT is how the Terrapin attack shifts the sequence numbers
+		if (this.#strict && this.#packetsRead !== 1) {
+			throw new ProtocolError('strict kex: the first packet was not KEXINIT');
+		}
 		await this.#completeKex(iClient, iServer, true);
+		this.#inKex = false;
+	}
+
+	/**
+	 * Runs the full server handshake to the point of installed session keys: sends our
+	 * identification, offers the host keys' algorithms, and signs the exchange hash.
+	 *
+	 * @param opts - The host keys and optional algorithm lists.
+	 * @since 1.2.0
+	 */
+	async serverHandshake(opts: ServerTransportOptions): Promise<void> {
+		this.#serverOpts = opts;
+		this.#inKex = true;
+		this.#vServer = await sendIdentification(this.#writer, SERVER_IDENTIFICATION);
+		this.#vClient = await readIdentification(this.#reader, { preamble: 1, maxLine: 255 });
+		const iServer = this.#serverKexInit();
+		await this.send(iServer);
+		const iClient = await this.#expect(Msg.KEXINIT);
+		// the first packet of a strict client must be its KEXINIT, so nothing was skipped before it
+		if (parseKexInit(iClient).kex.includes(STRICT_KEX_CLIENT) && this.#packetsRead !== 1) {
+			throw new ProtocolError('strict kex: the first packet was not KEXINIT');
+		}
+		await this.#completeKexServer(iClient, iServer, true);
+		this.#inKex = false;
+	}
+
+	#serverKexInit(): Uint8Array {
+		const o = this.#serverOpts!;
+		return buildServerKexInit({ ...o.algorithms, hostKey: o.hostKeys.map((k) => k.algorithm) });
+	}
+
+	// the server's half of the shared kex flow: read Q_C, answer with K_S, Q_S and the signature over H
+	async #completeKexServer(
+		iClient: Uint8Array,
+		iServer: Uint8Array,
+		initial: boolean
+	): Promise<void> {
+		const o = this.#serverOpts!;
+		const offered = { ...o.algorithms, hostKey: o.hostKeys.map((k) => k.algorithm) };
+		const lists = parseKexInit(iClient);
+		const neg = negotiateServer(lists, offered);
+		if (initial) this.#strict = lists.kex.includes(STRICT_KEX_CLIENT);
+		// a client that guessed wrong and sent its kex packet anyway: that packet is dropped (4253 7.1)
+		if (
+			firstKexPacketFollows(iClient) &&
+			(lists.kex[0] !== neg.kex || lists.hostKey[0] !== neg.hostKey)
+		) {
+			await this.#readRaw();
+		}
+		const key = o.hostKeys.find((k) => k.algorithm === neg.hostKey)!;
+		const init = new SshReader(await this.#expect(Msg.KEX_ECDH_INIT));
+		init.byte();
+		const qClient = init.string();
+		const kex = await createKex(neg.kex);
+		const sharedSecret = await kex.deriveSecret(qClient);
+		const h = await computeExchangeHash(kex.hash, {
+			vClient: this.#vClient,
+			vServer: this.#vServer,
+			iClient,
+			iServer,
+			hostKey: key.publicBlob,
+			qClient,
+			qServer: kex.publicKey,
+			sharedSecret
+		});
+		const signature = await key.sign(h);
+		await this.send(
+			new SshWriter()
+				.byte(Msg.KEX_ECDH_REPLY)
+				.string(key.publicBlob)
+				.string(kex.publicKey)
+				.string(signature)
+				.bytes()
+		);
+		if (initial) this.sessionId = h;
+
+		await this.send(new SshWriter().byte(Msg.NEWKEYS).bytes());
+		if (this.#strict) this.#txSeq = 0;
+		await this.#expect(Msg.NEWKEYS);
+		if (this.#strict) this.#rxSeq = 0;
+
+		const keysC2S = await deriveSessionKeys(
+			kex.hash,
+			sharedSecret,
+			h,
+			this.sessionId,
+			cipherSizes(neg.cipherC2S, neg.macC2S)
+		);
+		const keysS2C = await deriveSessionKeys(
+			kex.hash,
+			sharedSecret,
+			h,
+			this.sessionId,
+			cipherSizes(neg.cipherS2C, neg.macS2C)
+		);
+		this.#tx = await createPacketCipher(neg.cipherS2C, neg.macS2C, keysS2C.s2c);
+		this.#rx = await createPacketCipher(neg.cipherC2S, neg.macC2S, keysC2S.c2s);
+		this.#installed = true;
+		this.#bytesSinceKex = 0;
+		// RFC 8308: without server-sig-algs, OpenSSH signs an RSA login with SHA-1 ssh-rsa, which is refused
+		if (initial && lists.kex.includes('ext-info-c')) {
+			const sigAlgs = ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'rsa-sha2-512', 'rsa-sha2-256'];
+			await this.send(
+				new SshWriter()
+					.byte(Msg.EXT_INFO)
+					.uint32(1)
+					.string('server-sig-algs')
+					.string(sigAlgs.join(','))
+					.bytes()
+			);
+		}
+	}
+
+	/**
+	 * Sends SSH_MSG_DISCONNECT and closes the socket. Failures are swallowed: the peer may be gone.
+	 *
+	 * @param reason - The RFC 4253 section 11.1 reason code.
+	 * @param description - A short text for the peer; never put a secret in it.
+	 * @since 1.2.0
+	 */
+	async disconnect(reason: number, description: string): Promise<void> {
+		await this.send(
+			new SshWriter().byte(Msg.DISCONNECT).uint32(reason).string(description).string('').bytes()
+		).catch(() => {});
+		await this.close().catch(() => {});
 	}
 
 	// the shared kex flow: ECDH -> verify host signature over H -> NEWKEYS -> install keys
@@ -197,7 +369,9 @@ export class SshTransport {
 		}
 
 		await this.send(new SshWriter().byte(Msg.NEWKEYS).bytes());
+		if (this.#strict) this.#txSeq = 0;
 		await this.#expect(Msg.NEWKEYS);
+		if (this.#strict) this.#rxSeq = 0;
 
 		// both directions derive from the same K/H but always the original session id
 		const keysC2S = await deriveSessionKeys(
@@ -243,7 +417,7 @@ export class SshTransport {
 			reject = rej;
 		});
 		const rekey: Rekey = {
-			ourKexInit: buildKexInit(this.#opts.algorithms),
+			ourKexInit: this.#serverOpts ? this.#serverKexInit() : buildKexInit(this.#opts.algorithms),
 			sent: false,
 			promise,
 			resolve,
@@ -286,7 +460,9 @@ export class SshTransport {
 			await this.send(rekey.ourKexInit);
 		}
 		try {
-			await this.#completeKex(rekey.ourKexInit, serverKexInit, false);
+			// the argument is the peer's KEXINIT: the server's when we are the client, the client's when we serve
+			if (this.#serverOpts) await this.#completeKexServer(serverKexInit, rekey.ourKexInit, false);
+			else await this.#completeKex(rekey.ourKexInit, serverKexInit, false);
 			this.#finishRekey(rekey);
 		} catch (err) {
 			this.#finishRekey(rekey, err);

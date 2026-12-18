@@ -11,5 +11,7 @@
  * @since 1.0.0
  */
 export * from './cipher.js';
+export * from './hostkey.js';
 export * from './keys.js';
+export type { PacketCipher } from './packet.js';
 export * from './primitives.js';

@@ -37,6 +37,7 @@ import {
 	SshConnection,
 	type ChannelExit,
 	type SshChannel,
+	type SshForwardHandler,
 	type SshPtyOptions
 } from './connection.js';
 import { assertSafeDeletePath, shellQuote } from './shell-quote.js';
@@ -44,8 +45,25 @@ import { SshTransport, type HostKeyVerifier } from './transport/transport.js';
 
 export type { KeyboardPrompt } from '../auth/index.js';
 export { TerminalMode } from '../constants.js';
-export type { ChannelExit, SshPtyOptions, SshTerminalModes } from './connection.js';
+export type {
+	ChannelExit,
+	SshForwardHandler,
+	SshPtyOptions,
+	SshTerminalModes
+} from './connection.js';
 export type { HostKeyVerifier } from './transport/transport.js';
+
+/**
+ * A remote (`-R`) listener opened by {@link SshSession.forwardIn}.
+ *
+ * @since 1.2.0
+ */
+export interface SshRemoteForward {
+	/** The port the server is listening on. */
+	readonly port: number;
+	/** Stops the listener; connections already carried stay open until they end. */
+	cancel(): Promise<void>;
+}
 
 /** Per-connection algorithm preference overrides. */
 export type SshAlgorithmPrefs = AlgorithmPrefs;
@@ -61,7 +79,14 @@ export interface SshConnectOptions {
 	/** Password for password authentication. */
 	password?: string;
 	/** Private key for publickey authentication (PKCS8 PEM or an extractable CryptoKey). */
-	privateKey?: { pem: string; passphrase?: string } | CryptoKey;
+	privateKey?:
+		| {
+				/** The private key text, PKCS#8 or OpenSSH format. */
+				pem: string;
+				/** Decrypts an encrypted key. */
+				passphrase?: string;
+		  }
+		| CryptoKey;
 	/** Callback answering keyboard-interactive prompts. */
 	onKeyboardInteractive?: (prompts: KeyboardPrompt[]) => Promise<string[]>;
 	/** Host-key pinning hook (TOFU if omitted; the host signature is always verified). */
@@ -240,6 +265,44 @@ export interface SshTerminalOptions {
 	pty?: boolean | SshPtyOptions;
 }
 
+/**
+ * What {@link SshSession.stat} reports about a remote path.
+ *
+ * @since 1.0.2
+ */
+export interface SshFileStat {
+	/** Size in bytes. */
+	size: number;
+	/** The file mode bits, including the file type. */
+	mode: number;
+	/** Modification time in seconds since the Unix epoch. */
+	mtime: number;
+	/** Whether the path is a directory. */
+	isDirectory: boolean;
+	/** Whether the path is a symbolic link. */
+	isSymlink: boolean;
+}
+
+/**
+ * One filesystem row from {@link SshSession.df}.
+ *
+ * @since 1.0.2
+ */
+export interface SshDiskUsage {
+	/** The device or filesystem name. */
+	filesystem: string;
+	/** Total size in kibibytes. */
+	sizeKb: number;
+	/** Used space in kibibytes. */
+	usedKb: number;
+	/** Available space in kibibytes. */
+	availKb: number;
+	/** Use percentage, 0 to 100. */
+	usePercent: number;
+	/** The mount point. */
+	mountedOn: string;
+}
+
 /** A stateful SSH session. */
 export interface SshSession extends AsyncDisposable {
 	/** Runs a command and resolves with its captured output and exit code. */
@@ -301,6 +364,33 @@ export interface SshSession extends AsyncDisposable {
 	 * ```
 	 */
 	forwardOut(host: string, port: number): Promise<SshChannelHandle>;
+	/**
+	 * Asks the server to listen on `bindAddress:bindPort` and carry each connection back over
+	 * this session (the `-R` remote forward). Each connection arrives as a channel for `handler`,
+	 * which reads `stdout` and writes to it like any other channel. Pass port `0` to let the
+	 * server choose; the returned listener reports the port it bound.
+	 *
+	 * @param bindAddress - The address the server listens on, for example `127.0.0.1`.
+	 * @param bindPort - The port to listen on, or 0 for a server-chosen port.
+	 * @param handler - Receives the channel for each forwarded connection.
+	 * @returns The bound port and a `cancel` that stops the listener.
+	 * @throws {ProtocolError} If the server refuses the forward (its `AllowTcpForwarding` or
+	 *   `GatewayPorts` policy).
+	 * @since 1.2.0
+	 * @example
+	 * ```typescript
+	 * await using ssh = await connect({ hostname: 'h', username: 'u', password: 'p' });
+	 * const fwd = await ssh.forwardIn('127.0.0.1', 0, async (ch) => {
+	 * 	for await (const chunk of ch.stdout) await ch.write(chunk); // echo
+	 * });
+	 * console.log('server listens on', fwd.port);
+	 * ```
+	 */
+	forwardIn(
+		bindAddress: string,
+		bindPort: number,
+		handler: SshForwardHandler
+	): Promise<SshRemoteForward>;
 	/** Forces a key re-exchange now; resolves when new keys are installed. */
 	rekey(): Promise<void>;
 	/**
@@ -410,13 +500,7 @@ export interface SshSession extends AsyncDisposable {
 	 * @throws {ProtocolError} If `stat` exits nonzero (e.g. the path does not exist).
 	 * @since 1.0.2
 	 */
-	stat(path: string): Promise<{
-		size: number;
-		mode: number;
-		mtime: number;
-		isDirectory: boolean;
-		isSymlink: boolean;
-	}>;
+	stat(path: string): Promise<SshFileStat>;
 	/**
 	 * Reports filesystem usage via `df -Pk` (POSIX 1K-block columns).
 	 *
@@ -425,16 +509,7 @@ export interface SshSession extends AsyncDisposable {
 	 * @throws {ProtocolError} If `df` exits nonzero.
 	 * @since 1.0.2
 	 */
-	df(path?: string): Promise<
-		{
-			filesystem: string;
-			sizeKb: number;
-			usedKb: number;
-			availKb: number;
-			usePercent: number;
-			mountedOn: string;
-		}[]
-	>;
+	df(path?: string): Promise<SshDiskUsage[]>;
 	/**
 	 * Resolves the path of an executable on the remote `PATH` (`command -v`).
 	 *
@@ -727,13 +802,7 @@ export class Session implements SshTerminalSession {
 		await this.run(`chmod${flags} ${m} -- ${quoted}`);
 	}
 
-	async stat(path: string): Promise<{
-		size: number;
-		mode: number;
-		mtime: number;
-		isDirectory: boolean;
-		isSymlink: boolean;
-	}> {
+	async stat(path: string): Promise<SshFileStat> {
 		const q = shellQuote(path);
 		// portable stat: GNU `-c` first, BSD (macOS) `-f` as the fallback. each branch prints a
 		// leading tag (g/b) so we know the mode's base - GNU %f is hex, BSD %p is octal. type
@@ -755,16 +824,7 @@ export class Session implements SshTerminalSession {
 		};
 	}
 
-	async df(path?: string): Promise<
-		{
-			filesystem: string;
-			sizeKb: number;
-			usedKb: number;
-			availKb: number;
-			usePercent: number;
-			mountedOn: string;
-		}[]
-	> {
+	async df(path?: string): Promise<SshDiskUsage[]> {
 		const arg = path !== undefined ? ` ${shellQuote(path)}` : '';
 		const out = await this.run(`df -Pk${arg}`);
 		const lines = out.split('\n').filter((l) => l.trim() !== '');
@@ -825,6 +885,15 @@ export class Session implements SshTerminalSession {
 
 	forwardOut(host: string, port: number): Promise<SshChannelHandle> {
 		return this.conn.openDirectTcpip(host, port);
+	}
+
+	async forwardIn(
+		bindAddress: string,
+		bindPort: number,
+		handler: SshForwardHandler
+	): Promise<SshRemoteForward> {
+		const { port, cancel } = await this.conn.forwardIn(bindAddress, bindPort, handler);
+		return { port, cancel };
 	}
 
 	close(): Promise<void> {
@@ -1000,4 +1069,21 @@ export async function exists(opts: SshConnectOptions & { path: string }): Promis
 	}
 }
 
+export {
+	dynamicForward,
+	localForward,
+	type DynamicForwardOptions,
+	type SshForwarder,
+	type SshForwardOptions
+} from './forward.js';
+export {
+	sshServer,
+	type SshAuthEvent,
+	type SshHostKeyInput,
+	type SshPublicKey,
+	type SshServerOptions,
+	type SshServerPty,
+	type SshServerSession,
+	type SshSessionHandler
+} from './server.js';
 export { sudo, sudoExec, type SudoOptions } from './sudo.js';

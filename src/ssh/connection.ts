@@ -13,6 +13,7 @@
 import { EXTENDED_DATA_STDERR, Msg, TerminalMode, TTY_OP_END } from '../constants.js';
 import { ConnectionError, ProtocolError } from '../core/errors.js';
 import { SshReader, SshWriter } from '../wire.js';
+import type { SshChannelHandle } from './index.js';
 import type { SshTransport } from './transport/transport.js';
 
 const textEncoder = new TextEncoder();
@@ -20,6 +21,33 @@ const textEncoder = new TextEncoder();
 const INITIAL_WINDOW = 2 * 1024 * 1024;
 const MAX_PACKET = 32 * 1024;
 const WINDOW_REFILL_THRESHOLD = INITIAL_WINDOW / 2;
+
+// RFC 4254 section 5.1 reason codes for a refused CHANNEL_OPEN
+const OPEN_PROHIBITED = 1;
+const OPEN_UNKNOWN_TYPE = 3;
+const OPEN_RESOURCE_SHORTAGE = 4;
+
+/**
+ * What a server gives {@link SshConnection} to serve `session` channels.
+ *
+ * @internal
+ */
+export interface SshServerHooks {
+	/** Most channels open at once; a further open is refused with a resource shortage. */
+	maxChannels: number;
+	/** A `session` channel was confirmed; the channel is ready for requests. */
+	onSession(channel: SshChannel): void;
+	/** Answers a channel request; `true` sends CHANNEL_SUCCESS and `false` CHANNEL_FAILURE. */
+	onRequest(channel: SshChannel, type: string, r: SshReader): boolean | Promise<boolean>;
+}
+
+/**
+ * Receives a connection the server forwards for an `ssh -R` listener (see
+ * `SshSession.forwardIn`). The handler owns the channel; if it throws, the channel is closed.
+ *
+ * @since 1.2.0
+ */
+export type SshForwardHandler = (channel: SshChannelHandle) => void | Promise<void>;
 
 /** The exit result of a channel's remote command. */
 export interface ChannelExit {
@@ -318,7 +346,26 @@ export class SshChannel {
 	}
 
 	/** Writes data to the channel, respecting the peer send-window and max packet size. */
-	async write(input: Uint8Array | string): Promise<void> {
+	write(input: Uint8Array | string): Promise<void> {
+		return this.#writeData(input, false);
+	}
+
+	/**
+	 * Writes stderr data (CHANNEL_EXTENDED_DATA), under the same window and packet limits as
+	 * {@link write}. A server uses it to send a command's error output.
+	 */
+	writeError(input: Uint8Array | string): Promise<void> {
+		return this.#writeData(input, true);
+	}
+
+	/** Sends the command's exit status (RFC 4254 section 6.10). */
+	async sendExitStatus(code: number): Promise<void> {
+		await this.conn._send(
+			this.#requestWriter('exit-status', false).uint32(uint32Arg('exit status', code)).bytes()
+		);
+	}
+
+	async #writeData(input: Uint8Array | string, extended: boolean): Promise<void> {
 		const data = typeof input === 'string' ? textEncoder.encode(input) : input;
 		let off = 0;
 		while (off < data.length) {
@@ -328,9 +375,11 @@ export class SshChannel {
 			}
 			const n = Math.min(data.length - off, this.maxPacket, this.sendWindow);
 			const chunk = data.subarray(off, off + n);
-			await this.conn._send(
-				new SshWriter().byte(Msg.CHANNEL_DATA).uint32(this.remoteId).string(chunk).bytes()
-			);
+			const packet = new SshWriter()
+				.byte(extended ? Msg.CHANNEL_EXTENDED_DATA : Msg.CHANNEL_DATA)
+				.uint32(this.remoteId);
+			if (extended) packet.uint32(EXTENDED_DATA_STDERR);
+			await this.conn._send(packet.string(chunk).bytes());
 			this.sendWindow -= n;
 			off += n;
 		}
@@ -371,8 +420,17 @@ export class SshConnection {
 		(ch: { remoteId: number; window: number; maxPacket: number } | null) => void
 	>();
 	#keepalive: ReturnType<typeof setInterval> | undefined;
-	constructor(private readonly transport: SshTransport) {
-		void this.#runPump(); // background reader; errors fail open channels internally
+	// replies to want-reply global requests come back in the order they were sent
+	#globalWaiters: ((ok: boolean, port?: number) => void)[] = [];
+	#forwards = new Map<number, SshForwardHandler>();
+	/** @internal settles when the packet pump ends: the peer closed, or the transport failed. */
+	readonly done: Promise<void>;
+	constructor(
+		private readonly transport: SshTransport,
+		private readonly server?: SshServerHooks
+	) {
+		// background reader; errors fail open channels internally
+		this.done = this.#runPump();
 	}
 
 	/**
@@ -401,6 +459,7 @@ export class SshConnection {
 			silent++;
 			if (held) return; // one waiting request is enough; don't queue more behind it
 			held = true;
+			this.#globalWaiters.push(() => {});
 			void this._send(
 				new SshWriter()
 					.byte(Msg.GLOBAL_REQUEST)
@@ -497,8 +556,23 @@ export class SshConnection {
 			case Msg.CHANNEL_REQUEST: {
 				const ch = this.#channels.get(r.uint32());
 				const req = r.stringUtf8();
-				r.boolean(); // want_reply
-				if (ch && req === 'exit-status') ch._onExit(r.uint32(), null);
+				const wantReply = r.boolean();
+				if (ch && this.server) {
+					let ok = false;
+					try {
+						ok = await this.server.onRequest(ch, req, r);
+					} catch {
+						// a malformed request is answered as refused
+					}
+					if (wantReply) {
+						await this.transport.send(
+							new SshWriter()
+								.byte(ok ? Msg.CHANNEL_SUCCESS : Msg.CHANNEL_FAILURE)
+								.uint32(ch.remoteId)
+								.bytes()
+						);
+					}
+				} else if (ch && req === 'exit-status') ch._onExit(r.uint32(), null);
 				else if (ch && req === 'exit-signal') ch._onExit(null, r.stringUtf8());
 				break;
 			}
@@ -508,15 +582,120 @@ export class SshConnection {
 			case Msg.CHANNEL_FAILURE:
 				this.#channels.get(r.uint32())?._onRequestReply(false);
 				break;
-			case Msg.GLOBAL_REQUEST:
-				await this.transport.send(new SshWriter().byte(Msg.REQUEST_FAILURE).bytes());
+			case Msg.CHANNEL_OPEN:
+				await this.#openInbound(r);
 				break;
-			case Msg.REQUEST_SUCCESS:
+			case Msg.GLOBAL_REQUEST: {
+				r.stringUtf8(); // request name
+				// RFC 4254 section 4: only a request that asks for a reply gets one
+				if (r.boolean()) {
+					await this.transport.send(new SshWriter().byte(Msg.REQUEST_FAILURE).bytes());
+				}
+				break;
+			}
+			case Msg.REQUEST_SUCCESS: {
+				const port = r.remaining >= 4 ? r.uint32() : undefined;
+				this.#globalWaiters.shift()?.(true, port);
+				break;
+			}
 			case Msg.REQUEST_FAILURE:
-				break; // a keepalive reply; _keepAlive counts it like any other packet
+				this.#globalWaiters.shift()?.(false);
+				break;
 			default:
 				break; // ignore other connection-layer messages
 		}
+	}
+
+	// sends a want-reply global request; the waiter is queued before the send so replies stay in order
+	#globalRequest(
+		name: string,
+		extra?: (w: SshWriter) => void
+	): Promise<{ ok: boolean; port?: number }> {
+		const reply = new Promise<{ ok: boolean; port?: number }>((r) =>
+			this.#globalWaiters.push((ok, port) => r({ ok, port }))
+		);
+		const w = new SshWriter().byte(Msg.GLOBAL_REQUEST).string(name).boolean(true);
+		extra?.(w);
+		return this._send(w.bytes()).then(() => reply);
+	}
+
+	/**
+	 * Asks the server to listen on `bindAddress:bindPort` and carry each connection back over
+	 * this connection (RFC 4254 section 7.1, `ssh -R`). Connections arrive as channels that
+	 * `handler` owns; the returned `cancel` stops the listener.
+	 *
+	 * @internal the public form is `SshSession.forwardIn`.
+	 */
+	async forwardIn(
+		bindAddress: string,
+		bindPort: number,
+		handler: SshForwardHandler
+	): Promise<{ port: number; cancel(): Promise<void> }> {
+		const { ok, port } = await this.#globalRequest('tcpip-forward', (w) =>
+			w.string(bindAddress).uint32(bindPort)
+		);
+		if (!ok) throw new ProtocolError('tcpip-forward request was rejected', { protocol: 'ssh' });
+		// the server reports the port it bound only when asked for port 0
+		const bound = port ?? bindPort;
+		this.#forwards.set(bound, handler);
+		return {
+			port: bound,
+			cancel: async () => {
+				this.#forwards.delete(bound);
+				await this.#globalRequest('cancel-tcpip-forward', (w) =>
+					w.string(bindAddress).uint32(bound)
+				);
+			}
+		};
+	}
+
+	// a channel the server opens: only forwarded-tcpip for a port this connection asked for is taken
+	async #openInbound(r: SshReader): Promise<void> {
+		const type = r.stringUtf8();
+		const remoteId = r.uint32();
+		const window = r.uint32();
+		const maxPacket = r.uint32();
+		const forwarded = type === 'forwarded-tcpip';
+		if (forwarded) r.stringUtf8(); // the address the client asked for
+		const handler = forwarded ? this.#forwards.get(r.uint32()) : undefined;
+		const serve = this.server && type === 'session' ? this.server : undefined;
+		const full = serve !== undefined && this.#channels.size >= serve.maxChannels;
+		if ((!handler && !serve) || full) {
+			const reason = full
+				? OPEN_RESOURCE_SHORTAGE
+				: forwarded || type === 'direct-tcpip'
+					? OPEN_PROHIBITED
+					: OPEN_UNKNOWN_TYPE;
+			await this.transport
+				.send(
+					new SshWriter()
+						.byte(Msg.CHANNEL_OPEN_FAILURE)
+						.uint32(remoteId)
+						.uint32(reason)
+						.string('')
+						.string('')
+						.bytes()
+				)
+				.catch(() => {});
+			return;
+		}
+		const localId = this.#nextId++;
+		const ch = new SshChannel(localId, remoteId, this);
+		ch.sendWindow = window;
+		ch.maxPacket = maxPacket;
+		this.#channels.set(localId, ch);
+		await this.transport.send(
+			new SshWriter()
+				.byte(Msg.CHANNEL_OPEN_CONFIRMATION)
+				.uint32(remoteId)
+				.uint32(localId)
+				.uint32(INITIAL_WINDOW)
+				.uint32(MAX_PACKET)
+				.bytes()
+		);
+		void Promise.resolve()
+			.then(() => (serve ? serve.onSession(ch) : handler!(ch)))
+			.catch(() => ch.close().catch(() => {}));
 	}
 
 	// opens a channel of the given type, appending any type-specific fields, and resolves

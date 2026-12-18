@@ -32,8 +32,11 @@ import { concatBytes, hmac, timingSafeEqual, type HashName } from './primitives.
 
 /** Key/IV/MAC byte lengths a negotiated algorithm pair needs from the key schedule. */
 export interface CipherSizes {
+	/** Cipher key length in bytes. */
 	keyLen: number;
+	/** Initial value length in bytes. */
 	ivLen: number;
+	/** MAC key length in bytes; 0 for an AEAD cipher. */
 	macKeyLen: number;
 }
 
@@ -63,8 +66,11 @@ export function cipherSizes(cipher: string, mac: string): CipherSizes {
 
 /** Per-direction key material produced by the key schedule. */
 export interface DirectionKeys {
+	/** Initial value. */
 	iv: Uint8Array;
+	/** Cipher key. */
 	key: Uint8Array;
+	/** MAC key; empty for an AEAD cipher. */
 	macKey: Uint8Array;
 }
 

@@ -13,6 +13,7 @@ export const Msg = {
 	DEBUG: 4,
 	SERVICE_REQUEST: 5,
 	SERVICE_ACCEPT: 6,
+	EXT_INFO: 7,
 	KEXINIT: 20,
 	NEWKEYS: 21,
 	// kex-method-specific range (30-49); for ecdh:
@@ -178,6 +179,8 @@ export const TerminalMode = {
 
 /** Disconnect reason codes (RFC 4253 section 11.1), the ones we surface. */
 export const Disconnect = {
+	PROTOCOL_ERROR: 2,
+	SERVICE_NOT_AVAILABLE: 7,
 	HOST_KEY_NOT_VERIFIABLE: 9,
 	CONNECTION_LOST: 10,
 	BY_APPLICATION: 11,
@@ -187,3 +190,6 @@ export const Disconnect = {
 
 /** The local identification string sent during version exchange. */
 export const CLIENT_IDENTIFICATION = 'SSH-2.0-edgeport_1.0';
+
+/** The identification string an SSH server sends during version exchange. */
+export const SERVER_IDENTIFICATION = 'SSH-2.0-edgeport_1.2';
