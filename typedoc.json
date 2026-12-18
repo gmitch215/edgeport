@@ -22,6 +22,10 @@
 		"src/xmpp/index.ts",
 		"src/irc/index.ts",
 		"src/redis/index.ts",
+		"src/inbound/index.ts",
+		"src/ntp/index.ts",
+		"src/stun/index.ts",
+		"src/spectrum/index.ts",
 		"src/core/index.ts",
 		"src/wire.ts",
 		"src/crypto/index.ts",
@@ -39,6 +43,17 @@
 		"notExported": true,
 		"invalidLink": true,
 		"notDocumented": true
+	},
+	"externalSymbolLinkMappings": {
+		"typescript": {
+			"Uint8Array": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Uint8Array",
+			"Date": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date",
+			"CryptoKey": "https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey",
+			"TextEncoder": "https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder",
+			"TextDecoder": "https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder",
+			"ReadableStream": "https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream",
+			"WritableStream": "https://developer.mozilla.org/en-US/docs/Web/API/WritableStream"
+		}
 	},
 	"treatWarningsAsErrors": false
 }

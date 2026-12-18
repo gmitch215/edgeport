@@ -12,6 +12,7 @@ export default defineConfig({
 		// integration runs serially (shared docker servers limit concurrent connections)
 		maxWorkers: process.env.CI || integration || all ? 1 : 2,
 		fileParallelism: !(integration || all),
+		globalSetup: integration || all ? ['test/inbound/global-setup.ts'] : [],
 		testTimeout: integration || all ? 30000 : 15000,
 		// gate run stays hermetic; integration / combined runs are opt-in
 		include: all ? [...unitGlobs, ...integrationGlobs] : integration ? integrationGlobs : unitGlobs,

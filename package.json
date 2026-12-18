@@ -1,7 +1,7 @@
 {
 	"name": "edgeport",
 	"description": "Networking Library for Cloudflare Workers",
-	"version": "1.1.1",
+	"version": "1.2.0",
 	"type": "module",
 	"license": "MIT",
 	"author": "Gregory Mitchell",
@@ -93,6 +93,22 @@
 			"types": "./dist/redis/index.d.ts",
 			"import": "./dist/redis/index.js"
 		},
+		"./inbound": {
+			"types": "./dist/inbound/index.d.ts",
+			"import": "./dist/inbound/index.js"
+		},
+		"./ntp": {
+			"types": "./dist/ntp/index.d.ts",
+			"import": "./dist/ntp/index.js"
+		},
+		"./stun": {
+			"types": "./dist/stun/index.d.ts",
+			"import": "./dist/stun/index.js"
+		},
+		"./spectrum": {
+			"types": "./dist/spectrum/index.d.ts",
+			"import": "./dist/spectrum/index.js"
+		},
 		"./core": {
 			"types": "./dist/core/index.d.ts",
 			"import": "./dist/core/index.js"
@@ -122,6 +138,7 @@
 		"test:report": "vitest run --reporter=junit --outputFile=test-report.junit.xml",
 		"test:coverage": "vitest run --coverage",
 		"test:e2e": "INTEGRATION=1 vitest run",
+		"test:stock": "docker compose -f docker/compose.yml build tools openssh96 && EDGEPORT_FTP_GATEWAY=172.28.0.1 vitest run -c vitest.stock.config.mts",
 		"test:e2e:coverage": "INTEGRATION=1 vitest run --coverage",
 		"docs:build": "typedoc",
 		"docs:serve": "typedoc --watch",

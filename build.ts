@@ -24,6 +24,10 @@ const entries = {
 	xmpp: 'src/xmpp/index.ts',
 	irc: 'src/irc/index.ts',
 	redis: 'src/redis/index.ts',
+	inbound: 'src/inbound/index.ts',
+	ntp: 'src/ntp/index.ts',
+	stun: 'src/stun/index.ts',
+	spectrum: 'src/spectrum/index.ts',
 	util: 'src/util/index.ts',
 	// building-block subpaths (edgeport/core, /wire, /crypto, /kex, /auth)
 	core: 'src/core/index.ts',
