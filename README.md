@@ -31,6 +31,7 @@ edgeport is written for the Workers runtime from the ground up.
 - [XMPP](#xmpp)
 - [IRC](#irc)
 - [Redis](#redis)
+- [Inbound](#inbound)
 - [Utilities](#utilities)
 - [Real-World Recipes](#real-world-recipes)
 - [Error Handling](#error-handling)
@@ -57,7 +58,7 @@ the runtime does not provide. edgeport is:
 ## Features
 
 - **SSH** transport, auth, and connection layers: `exec`, interactive `shell` (including browser
-  terminals), subsystems.
+  terminals), subsystems, and `-L` / `-D` port-forward listeners.
 - **SFTP** v3 over SSH: read/write/list/stat/rename/remove, plus streaming.
 - **SMTP** send with STARTTLS / implicit TLS and AUTH PLAIN/LOGIN.
 - **IMAP** and **POP3** read access with STARTTLS / implicit TLS.
@@ -65,7 +66,7 @@ the runtime does not provide. edgeport is:
 - **NATS** pub/sub, request-reply, and queue groups; token / user-pass / nkey / JWT (creds) auth.
 - **MQTT** v3.1.1 (QoS 0/1/2, keep-alive, wildcards) over raw TCP or WebSocket.
 - **STOMP** 1.2 messaging (send / subscribe / ack) for ActiveMQ, RabbitMQ, and friends.
-- **FTP** (plaintext, passive mode): upload, download, list, and directory ops.
+- **FTP** (plaintext, passive or active mode): upload, download, list, and directory ops.
 - **LDAP / LDAPS** simple bind + search with RFC 4515 filters (BER codec, StartTLS).
 - **Syslog** RFC 5424 over TCP/TLS with octet-counting or LF framing.
 - **SMPP** v3.4 client (ESME): bind, `submit_sm`, and inbound `deliver_sm` / delivery receipts.
@@ -74,6 +75,12 @@ the runtime does not provide. edgeport is:
 - **XMPP** (RFC 6120/6121): presence, messages, roster, and pubsub through a concept API.
 - **IRC** (RFC 1459/2812 + IRCv3): channels, messages, events, SASL, and raw commands.
 - **Redis** (RESP2/RESP3): typed commands, pipelines, transactions, Lua scripting, and Pub/Sub.
+- **Inbound** TCP and UDP behind Cloudflare Spectrum (`edgeport/inbound`): a `connect()` router,
+  Durable Object hand-off, a TCP proxy with an optional PROXY header, a UDP flow bridge, a
+  request-reply UDP responder and per-peer limits, plus a Spectrum REST helper
+  (`edgeport/spectrum`).
+- **Servers** on an inbound port: syslog receiver, NTP, STUN, SOCKS5, DNS (UDP and TCP), FTP
+  (active mode), and SSH with an SFTP subsystem, each tested against its stock client.
 - **Email-to-SMS** carrier-gateway addressing layered on SMTP (`sendSms`).
 - **Utilities** (`edgeport/util`): hex/base64 codecs, random ids, retry-with-backoff, email-address
   parsing, and promise deadlines.
@@ -90,7 +97,8 @@ the runtime does not provide. edgeport is:
 | Auth             | publickey, password, keyboard-interactive                                                                       |
 
 ChaCha20-Poly1305 is assembled from [`@noble/ciphers`](https://github.com/paulmillr/noble-ciphers)
-because Workers WebCrypto does not provide it.
+because Workers WebCrypto does not provide it. Client and server both offer strict key exchange
+(`kex-strict-c-v00@openssh.com` and `kex-strict-s-v00@openssh.com`).
 
 ## Install
 
@@ -271,6 +279,11 @@ await using ssh = await connect({
 await ssh.rekey(); // or force one now
 ```
 
+The client offers strict key exchange (`kex-strict-c-v00@openssh.com`, the Terrapin mitigation for
+CVE-2023-48795). When the server agrees, packet counters restart at every key change, and any
+packet other than the key exchange messages during the first exchange ends the connection with a
+`ProtocolError`. A server that does not offer it is used as before.
+
 ### Keepalive
 
 Like OpenSSH's `ServerAliveInterval`, `keepaliveIntervalMs` sends a `keepalive@openssh.com`
@@ -313,10 +326,84 @@ for await (const chunk of tunnel.stdout) {
 }
 ```
 
-Workers cannot accept inbound connections, so the listening half of `-L`/`-D` (a local SOCKS
-listener) and remote forwarding (`-R`) are out of scope - the server-side reach-through is the
-valuable part and is fully supported. The server must permit TCP forwarding
-(`AllowTcpForwarding`).
+The server must permit TCP forwarding (`AllowTcpForwarding`).
+
+A Worker has no listening socket of its own, but behind a Spectrum application it receives each
+inbound TCP connection (see [Inbound](#inbound)). `localForward` is the `-L` listener: every
+connection on the declared port is carried to a fixed target as seen from the SSH server.
+`dynamicForward` is the `-D` listener: each connection speaks SOCKS5 (`CONNECT`) and goes to the
+destination it names. It needs a control: `authenticate` (a SOCKS login), `allow` (a destination
+filter) or `open: true`. Without one it throws at construction, because on a public port an open
+proxy reaches the SSH server's network for anyone.
+
+```typescript
+import { createConnectRouter } from 'edgeport/inbound';
+import { connect, dynamicForward, localForward } from 'edgeport/ssh';
+
+export default {
+	connect: createConnectRouter<Env>({
+		tcp: {
+			15432: async (socket, flow, env, ctx) => {
+				await using ssh = await connect({
+					hostname: 'bastion',
+					username: 'u',
+					privateKey: { pem: env.SSH_KEY }
+				});
+				await localForward({ host: '10.0.0.5', port: 5432 }, { session: ssh })(
+					socket,
+					flow,
+					env,
+					ctx
+				);
+			},
+			1080: async (socket, flow, env, ctx) => {
+				await using ssh = await connect({
+					hostname: 'bastion',
+					username: 'u',
+					privateKey: { pem: env.SSH_KEY }
+				});
+				await dynamicForward({
+					session: ssh,
+					authenticate: (user, pass) => user === 'ops' && pass === env.SOCKS_PASSWORD
+				})(socket, flow, env, ctx);
+			}
+		}
+	})
+};
+```
+
+A Durable Object can keep one authenticated session and pass it as `session: (flow, env) => ...`,
+so connections share it.
+
+`session.forwardIn(bindAddress, bindPort, handler)` is the `-R` side: the server listens on the
+address and port and opens a channel to you for each connection it takes. The handler owns the
+channel. The forward lives only as long as the SSH connection, and a stateless Worker drops its
+outbound connection when the request that opened it ends, so hold the session in a Durable Object.
+The server must permit forwarding, and some servers acknowledge the request without binding
+(Dropbear 2026.95 does).
+
+```typescript
+import { DurableObject } from 'cloudflare:workers';
+import { connect } from 'edgeport/ssh';
+
+export class Listener extends DurableObject<Env> {
+	#started?: Promise<{ port: number }>;
+	start() {
+		return (this.#started ??= this.#open());
+	}
+	async #open() {
+		const ssh = await connect({
+			hostname: 'bastion',
+			username: 'u',
+			privateKey: { pem: this.env.SSH_KEY }
+		});
+		const forward = await ssh.forwardIn('127.0.0.1', 8080, async (channel) => {
+			for await (const chunk of channel.stdout) await channel.write(chunk); // echo
+		});
+		return { port: forward.port };
+	}
+}
+```
 
 ### SSH Command Helpers
 
@@ -884,7 +971,9 @@ for await (const msg of sub) {
 
 ## FTP
 
-Plaintext FTP, passive mode (Workers cannot accept the inbound connections active mode needs).
+Plaintext FTP. Transfers use passive mode by default; active mode needs a port the server can
+dial back, which a Worker has behind a Spectrum application (see
+[Active Mode](#active-mode)).
 
 ```typescript
 import { connect, getFile, putFile } from 'edgeport/ftp';
@@ -897,6 +986,47 @@ await using ftp = await connect({
 await ftp.put('reports/today.csv', 'a,b,c\n');
 for (const entry of await ftp.list('reports')) console.log(entry.name, entry.size);
 const bytes = await ftp.get('reports/today.csv');
+```
+
+### Active Mode
+
+In active mode the session sends `PORT` (`EPRT` for IPv6) and the server opens each data
+connection to the address and port it names. `FtpActivePort` receives that connection. Workerd
+refuses I/O on a socket from a different request, and a stateless Worker runs the `connect()`
+handler and the `fetch()` that drives the session as separate requests. So the session and the
+port live in one Durable Object, and the router hands the inbound socket to the object with
+`handOff`. A session that uses a data socket from another request fails with
+`FtpActiveContextError`. `allowFrom` limits which peers the port accepts.
+
+```typescript
+import { DurableObject } from 'cloudflare:workers';
+import { connect, FtpActivePort } from 'edgeport/ftp';
+import { createConnectRouter, handOff, type FlowInfo } from 'edgeport/inbound';
+
+export class Files extends DurableObject<Env> {
+	port = new FtpActivePort({ allowFrom: (peer) => peer.startsWith('198.51.100.') });
+	accept(socket: Socket, flow: FlowInfo) {
+		return this.port.accept(socket, flow);
+	}
+	async list() {
+		await using ftp = await connect({
+			hostname: 'files.example.com',
+			username: 'u',
+			password: this.env.FTP_PW,
+			active: { address: '203.0.113.7', port: 2121, listener: this.port }
+		});
+		return ftp.list('/');
+	}
+}
+
+export default {
+	connect: createConnectRouter<Env>({
+		tcp: { 2121: handOff((flow, env) => env.FILES.getByName('main')) }
+	}),
+	async fetch(request: Request, env: Env) {
+		return Response.json(await env.FILES.getByName('main').list());
+	}
+};
 ```
 
 ### ASCII Mode and Resume
@@ -1557,6 +1687,278 @@ const reply = await redis.send('ZSCORE', 'leaders', 'ada');
 reply.raw.kind; // 'bulk' on RESP2, 'double' on RESP3
 ```
 
+## Inbound
+
+Cloudflare Spectrum can forward a public TCP port or UDP port to a Worker. The Worker's
+`connect(socket, env, ctx)` handler runs once per TCP connection and once per UDP flow (one client
+address and source port). `edgeport/inbound` turns that handler into a router, hands TCP sockets
+to Durable Objects, proxies them, and bridges UDP datagrams to an object. The `edgeport/spectrum`
+helper creates and removes the Spectrum applications over the REST API. Inbound TCP needs no
+compatibility flag; UDP needs compatibility date 2026-12-16 or later, or the `udp_ingress` flag.
+
+### Connect Router
+
+`createConnectRouter` returns the function to export as `connect`. It reads the edge port from the
+socket's `localAddress` and calls the handler declared for that protocol and port. A connection to
+a port with no handler is closed without a reply.
+
+```typescript
+import { createConnectRouter, handOff, proxyTo, udpBridge } from 'edgeport/inbound';
+
+export default {
+	connect: createConnectRouter<Env>({
+		tcp: {
+			7000: handOff((flow, env) => env.ROOMS.getByName('lobby')),
+			5432: proxyTo({ hostname: 'db.internal.example', port: 5432 })
+		},
+		udp: { 9000: udpBridge((flow, env) => env.ROOMS.getByName('lobby')) }
+	})
+};
+```
+
+### Durable Object Hand-Off
+
+An inbound TCP socket transfers over Workers RPC. `handOff` calls a method on the object you pick
+(`accept` by default) with the socket, and the Worker leaves the data path.
+
+```typescript
+import { DurableObject } from 'cloudflare:workers';
+
+export class Rooms extends DurableObject {
+	async accept(socket: Socket) {
+		await socket.readable.pipeTo(socket.writable); // an echo server
+	}
+}
+```
+
+### Proxying
+
+`proxyTo` opens the upstream with `allowHalfOpen` and runs `pipe`, which copies both directions.
+A client that sends a request and closes its write side still reads the full reply, and a slow
+reader holds the writer back instead of buffering. `pipe` works on any two sockets, for example an
+inbound socket and the `connect()` result from `cloudflare:sockets`.
+
+### UDP Flows
+
+A UDP socket does not cross RPC, and a Worker has no outbound UDP socket. The Worker reads each
+datagram and passes it, with the client address, to an object over RPC; the object answers
+through `UdpFlows`, and the Worker writes the answers on the inbound flow. The object can send at
+any time, not only in reply to a datagram.
+
+```typescript
+import { DurableObject } from 'cloudflare:workers';
+import { UdpFlows, type FlowInfo } from 'edgeport/inbound';
+
+export class Rooms extends DurableObject {
+	flows = new UdpFlows();
+	openFlow(flow: FlowInfo) {
+		return this.flows.open(flow.remoteAddress);
+	}
+	closeFlow(flow: FlowInfo) {
+		this.flows.close(flow.remoteAddress);
+	}
+	datagram(payload: Uint8Array, flow: FlowInfo) {
+		this.flows.reply(flow.remoteAddress, payload); // echo
+	}
+}
+```
+
+A reply over 1,200 bytes throws `UdpPayloadTooLargeError`, and a reply to a client with no open
+flow throws `UdpNoFlowError`. Spectrum drops fragmented UDP packets, which is why the limit is
+1,200.
+
+### Request-Reply UDP
+
+A service whose reply depends only on the request needs no object. `udpResponder` calls a function
+for each datagram and writes back what it returns (one datagram, an array, or nothing).
+
+```typescript
+import { createConnectRouter, udpResponder } from 'edgeport/inbound';
+
+export default {
+	connect: createConnectRouter({ udp: { 7: udpResponder((payload) => payload) } })
+};
+```
+
+### Per-Peer Limits
+
+Spectrum filters by IP, country and ASN but has no per-client rate limit. `PeerLimiter` counts hits
+per client address in a fixed window. Keep one in a Durable Object to share the count across
+invocations, or in module scope for a per-isolate count. `limitPeers` closes a connection or flow
+that is over budget; `udpResponder` and every server below take a `limiter` option for a
+per-datagram or per-message budget.
+
+```typescript
+import { limitPeers, PeerLimiter, proxyTo } from 'edgeport/inbound';
+
+const limiter = new PeerLimiter({ limit: 10, windowMs: 60_000 });
+const guarded = limitPeers(limiter, proxyTo({ hostname: 'db.internal.example', port: 5432 }));
+```
+
+### PROXY Header
+
+Spectrum sends no PROXY header to a Worker origin; the client address is on `flow.remoteAddress`.
+When `proxyTo` reaches a backend that is not a Worker, `proxyProtocol: 1` (text) or `2` (binary)
+writes a header first, so the backend sees the client instead of the Worker. `proxyHeader` builds
+the bytes alone.
+
+```typescript
+proxyTo({ hostname: 'app.internal.example', port: 8080, proxyProtocol: 2 });
+```
+
+### Servers
+
+Each server below is one handler for a `createConnectRouter` table. Spectrum applications carry
+one port each, so a protocol that uses both transports (STUN, DNS, syslog) needs one application
+per transport.
+
+| Server                       | Import             | Transport | Client tested against                           |
+| ---------------------------- | ------------------ | --------- | ----------------------------------------------- |
+| `syslogReceiver`             | `edgeport/syslog`  | UDP, TCP  | `logger` (RFC 3164 and 5424, both TCP framings) |
+| `ntpServer`                  | `edgeport/ntp`     | UDP       | busybox `ntpd`                                  |
+| `stunServer`                 | `edgeport/stun`    | UDP, TCP  | `turnutils_stunclient`                          |
+| `socks5Server`               | `edgeport/inbound` | TCP       | `curl --socks5`, with a login and a filter      |
+| `dnsServer` and `staticZone` | `edgeport/dns`     | UDP, TCP  | `dig`, including the truncated-answer TCP retry |
+| `ftpServer`                  | `edgeport/ftp`     | TCP       | `curl -P -` (active mode)                       |
+| `sshServer`                  | `edgeport/ssh`     | TCP       | OpenSSH `ssh`, `sftp`, `scp`, `ssh-keyscan`     |
+| `sftpSubsystem`              | `edgeport/sftp`    | TCP       | OpenSSH `sftp` and `scp` (SFTP mode)            |
+
+```typescript
+import { createConnectRouter, socks5Server } from 'edgeport/inbound';
+import { dnsServer, record, RecordType, staticZone } from 'edgeport/dns';
+import { ftpServer, memoryFileSystem } from 'edgeport/ftp';
+import { ntpServer } from 'edgeport/ntp';
+import { stunServer } from 'edgeport/stun';
+import { syslogReceiver } from 'edgeport/syslog';
+
+const dns = dnsServer({
+	answer: staticZone([record('www.example.test', RecordType.A, 300, '192.0.2.10')], {
+		origin: 'example.test'
+	})
+});
+const stun = stunServer();
+const syslog = syslogReceiver<Env>({
+	onMessage: async (m, flow, env) => {
+		if (m.severity <= 3) await env.ALERTS.send({ host: m.hostname, text: m.message });
+	}
+});
+
+export default {
+	connect: createConnectRouter<Env>({
+		tcp: {
+			53: dns,
+			514: syslog,
+			3478: stun,
+			1080: socks5Server({ authenticate: (user, pass) => user === 'ops' && pass === 'secret' }),
+			2121: ftpServer({
+				authenticate: (user, pass, flow, env) => user === 'ops' && pass === env.FTP_PASSWORD,
+				filesystem: memoryFileSystem()
+			})
+		},
+		udp: { 53: dns, 123: ntpServer(), 514: syslog, 3478: stun }
+	})
+};
+```
+
+- **Syslog** parses RFC 5424, RFC 3164 and bare lines (`parseSyslog` is exported too). A UDP datagram
+  is one message. A TCP stream is framed by its first byte (RFC 6587): a digit starts octet-counting,
+  anything else LF framing.
+- **NTP** is stateless. It answers client requests with its stratum (default 2) and the Worker's
+  clock, so its accuracy is the platform clock's.
+- **STUN** answers Binding requests with the client's address in `XOR-MAPPED-ADDRESS`. The address
+  comes from `flow.remoteAddress`, which behind Spectrum is the original client's IP and port.
+- **SOCKS5** serves `CONNECT`. It needs `authenticate` (username and password), `allow` (a
+  destination filter) or `open: true`, and throws at construction without one; `open: true` is an
+  open proxy for anyone who reaches the port.
+- **DNS** answers from a function you supply. A UDP answer over the size ceiling goes out empty with
+  the truncated bit set so the client retries over TCP. DNSSEC, zone transfers and dynamic updates
+  are not served.
+- **FTP** moves data in active mode only: the server dials the client's `PORT` or `EPRT` address, and
+  `PASV` is refused, because a Worker origin takes one port per application. The data address must be
+  the control connection's client unless `allowThirdPartyData` is set. Back the server with any
+  `FtpFileSystem`; `memoryFileSystem` is for tests.
+
+### SSH and SFTP Server
+
+`sshServer` runs the SSH transport as the server on an inbound TCP port. You supply the host key,
+the login checks and the handlers; edgeport does the key exchange, the signature, the packet
+framing and the channels. `sftpSubsystem` serves SFTP version 3 from a store you provide.
+
+```typescript
+import { DurableObject } from 'cloudflare:workers';
+import { createConnectRouter, handOff } from 'edgeport/inbound';
+import { memorySftpFileSystem, sftpSubsystem } from 'edgeport/sftp';
+import { sshServer } from 'edgeport/ssh';
+
+export class Sshd extends DurableObject<Env> {
+	#serve = sshServer<Env>({
+		hostKeys: (flow, env) => [{ pem: env.SSH_HOST_KEY }],
+		authenticatePassword: (user, password, flow, env) =>
+			user === 'ops' && password === env.OPS_PASSWORD,
+		exec: async (session) => {
+			await session.write(`ran ${session.command}\n`);
+			return 0;
+		},
+		subsystems: { sftp: sftpSubsystem(memorySftpFileSystem()) }
+	});
+	accept(socket: Socket, flow: FlowInfo) {
+		return this.#serve(socket, flow, this.env, this.ctx);
+	}
+}
+
+export default {
+	connect: createConnectRouter<Env>({
+		tcp: { 2222: handOff((flow, env) => env.SSHD.getByName('main')) }
+	})
+};
+```
+
+Make the host key once with `generateHostKey()` from `edgeport/crypto` and store its PEM as a
+secret (`wrangler secret put SSH_HOST_KEY`); it also returns the `known_hosts` line and the
+`SHA256:` fingerprint to publish. Log in with a password, a public key (`authenticatePublicKey`
+receives the key's fingerprint and blob, and edgeport verifies the signature), or both. Handlers
+get `stdin`, `write`, `writeError`, the pty, the accepted environment and an `AbortSignal`, and
+return the exit status. The server serves `session` channels only: `direct-tcpip` and agent or X11
+forwarding are refused. See [Inbound Services Behind Spectrum](./ADVANCED_USAGE.md#ssh-and-sftp-server)
+for key rotation, limits and storage.
+
+### Spectrum Applications
+
+```typescript
+import { createSpectrumApp, removeSpectrumApp, workerTag } from 'edgeport/spectrum';
+
+const auth = { accountId, zoneId, token };
+const tag = await workerTag(auth, 'game-edge'); // deploy the Worker first
+const app = await createSpectrumApp(auth, {
+	hostname: 'play.example.com',
+	protocol: 'udp',
+	port: 9000,
+	workerTag: tag
+});
+await removeSpectrumApp(auth, app.id);
+```
+
+Each application carries one port, and a Worker origin takes no port range. Cloudflare's pages
+disagree on how many Worker-origin applications a zone gets. The one zone this was tried on took
+one per transport and refused a second UDP application with error 11034 ("Zone cannot create more
+applications for requested protocol"), so a service on several ports needs the limit raised or
+one port per zone. Enterprise zones need the Spectrum add-on.
+
+### Local Testing
+
+`wrangler dev` accepts `connect` triggers, so the whole path runs without Spectrum:
+
+```jsonc
+{
+	"connect": [
+		{ "protocol": "tcp", "port": 8788 },
+		{ "protocol": "udp", "port": 9000 }
+	]
+}
+```
+
+Then `nc localhost 8788` for TCP and `nc -u -w 1 localhost 9000` for UDP.
+
 ## Utilities
 
 `edgeport/util` is a small set of transport-free helpers the protocol modules share, published
@@ -1611,7 +2013,7 @@ receives into the `SHA256:...` form `ssh-keygen -l` prints, for trust-on-first-u
 > For larger **multi-protocol** workflows - mail automation, secure deploy/ops, an HL7
 > integration engine, device fleet management, resilience/recovery, and more - see
 > [ADVANCED_USAGE.md](./ADVANCED_USAGE.md), each backed by an end-to-end integration test in
-> [`test/integration/recipes/`](./test/integration/recipes/).
+> `test/integration/recipes/`.
 
 ### A cron Worker that runs a Remote Command
 
@@ -1786,9 +2188,10 @@ try {
 - **ChaCha20 throughput.** `chacha20-poly1305@openssh.com` is pure-JS (via `@noble/ciphers`)
   and slower than the hardware-paced AES-GCM that WebCrypto provides; AES-GCM is preferred
   during negotiation. Watch Worker CPU limits on very large ChaCha transfers.
-- **No agent forwarding or X11.** Local port forwarding is supported via `forwardOut`
-  (`direct-tcpip` reach-through); SOCKS (`-D`) and remote (`-R`) forwarding are out of scope
-  because Workers cannot accept inbound connections.
+- **No agent forwarding or X11.** `forwardOut` opens a `direct-tcpip` channel, `localForward` /
+  `dynamicForward` add the `-L` and `-D` listeners behind a Spectrum application, and
+  `forwardIn` is `-R`. Hold a `forwardIn` session in a Durable Object, since a stateless Worker
+  drops it when its request ends.
 - **Encrypted private keys**: encrypted PKCS#8 (PBES2) and OpenSSH-format keys are
   supported; legacy `DEK-Info` PEM and `aes-gcm`/`chacha20-poly1305` OpenSSH key ciphers
   are not (re-encrypt with `aes256-ctr`).
@@ -1798,7 +2201,19 @@ try {
   servers (e.g. vsftpd `require_ssl_reuse=YES`) mandate. Shipping it would only work against
   servers that disable that protection, so plain `edgeport/ftp` is provided and FTPS is
   deferred until the runtime gains TLS session control.
-- **FTP is passive-mode only** (Workers cannot accept the inbound connections active mode needs).
+- **FTP active mode needs Spectrum and a Durable Object.** The server dials a public port that
+  forwards to the Worker, and the session and the data socket must share one object's I/O
+  context.
+- **Inbound is TCP and UDP through Spectrum only.** A Worker has no outbound UDP socket, a UDP
+  `Socket` cannot cross RPC (the bridge passes datagrams instead), UDP payloads stay under 1,200
+  bytes, flows end on an idle timeout, and `startTls()` is refused on an inbound socket. Both are
+  in public beta.
+- **The servers are small halves, not full daemons.** No server speaks TLS (a Worker cannot
+  terminate it), the FTP server has no passive mode, the DNS server has no DNSSEC or transfers, NTP
+  has no authentication, and STUN has no long-term credentials. Each needs its own Spectrum
+  application per port and transport. The SSH server has no port forwarding, no agent or X11
+  forwarding, no compression and no host-based or keyboard-interactive login, and its SFTP
+  subsystem answers symbolic links and extensions with `OP_UNSUPPORTED`.
 - **LDAP SASL** is not implemented (simple bind over TLS is). The one mechanism that would add
   capability over simple bind, SASL EXTERNAL, needs a TLS client certificate, which the Workers
   socket API cannot present; PLAIN is equivalent to simple bind, and SCRAM/DIGEST/GSSAPI are

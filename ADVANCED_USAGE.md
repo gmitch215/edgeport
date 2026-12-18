@@ -5,7 +5,7 @@ multi-protocol workflows - the kind of "interface engine" / "edge ops" wiring th
 deployments need - with a runnable code sketch for each, and points at the integration test
 that exercises it end-to-end against real servers under `workerd`.
 
-Every recipe below has a corresponding spec in [`test/integration/recipes/`](./test/integration/recipes/)
+Every recipe below has a corresponding spec in `test/integration/recipes/`
 that runs against the Dockerized servers in [`docker/compose.yml`](./docker/compose.yml).
 Run them with:
 
@@ -64,30 +64,31 @@ the [Cloudflare Email Service SMTP docs](https://developers.cloudflare.com/email
 
 ## Recipe Index
 
-| Recipe                                                          | Modules                                  | What it proves                                                   |
-| --------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------- |
-| [Mail Service Stack](#mail-service-stack)                       | SMTP + IMAP + POP3 + LDAP + Syslog       | LDAP recipient validation, cross-protocol consistency, audit     |
-| [Secure Deploy/Ops](#secure-deployops)                          | SSH + SFTP                               | Exec, upload+resume, shell tail, clean disconnect                |
-| [Browser Terminal](#browser-terminal)                           | SSH + Workers WebSocket                  | xterm.js on a pty: keys, output, resize, auth + host-key gate    |
-| [CI / Observability](#ci--observability)                        | Syslog + SMTP + IMAP                     | Structured logs -> error alert -> verified email                 |
-| [Realtime Chat](#realtime-chat)                                 | WebSocket + NATS + LDAP + MQTT           | Auth, routing, presence, reconnect/ordering                      |
-| [Resilience & Recovery](#resilience--recovery)                  | NATS (JetStream) + MQTT + Syslog         | Durable continuity, persistent-session drain                     |
-| [Device Fleet Management](#device-fleet-management)             | SSH + SFTP + MQTT + Syslog               | Telemetry, LWT offline, firmware push+resume                     |
-| [HL7 Integration Engine](#hl7-integration-engine)               | FTP + SFTP + MQTT + STOMP + Syslog       | Parse, fan-out, ack semantics, audit                             |
-| [Mainframe Nightly Batch](#mainframe-nightly-batch)             | FTP + SFTP + Syslog + SMTP               | Insecure-inside / secure-outside transfer                        |
-| [Passive-FTP Monitoring](#passive-ftp-monitoring)               | FTP + Syslog + SMTP                      | PASV/EPSV, port pressure, failure alerting                       |
-| [Scheduled Reports](#scheduled-reports)                         | SSH + SFTP + SMTP + Syslog               | Exec job, checksum, email attachment, failure alert              |
-| [Transactional Messaging](#transactional-messaging)             | STOMP + MQTT + NATS + Syslog             | STOMP commit/abort, ack modes, cross-broker bridge               |
-| [Centralized Authentication](#centralized-authentication)       | LDAP + SSH + SFTP + Syslog               | LDAP bind + group gate for SSH/SFTP, audit                       |
-| [Notification Fan-Out](#notification-fan-out)                   | NATS + WebSocket + MQTT + STOMP + Syslog | One event -> three transports, ordering, slow-consumer isolation |
-| [Credential-Protecting Gateway](#credential-protecting-gateway) | LDAPS + SSH + SFTP + Syslog              | LDAPS fail-closed, no downgrade, server-identity gate            |
-| [Certificate Lifecycle](#certificate-lifecycle)                 | LDAPS + Syslog + SMTP                    | Cert validation fails closed -> alert + audit                    |
-| [Carrier SMS Delivery](#carrier-sms-delivery)                   | SMPP + SMS-over-email + Syslog + util    | Carrier SMPP delivery + receipt, email-gateway fallback, audit   |
-| [SIP Messaging & Alerting](#sip-messaging--alerting)            | SIP + Syslog                             | Register (RFC 5626), digest MESSAGE routing send+receive, audit  |
-| [DNS Recovery Agent](#dns-recovery-agent)                       | DNS + SSH + SMTP + Syslog                | DNS discovery, SSH health probe + recovery, ordered audit, email |
-| [XMPP ChatOps Bot](#xmpp-chatops-bot)                           | XMPP + SSH + Syslog + SMTP               | Chat command drives SSH exec + reply, audit, email-on-failure    |
-| [IRC NOC Alert Bridge](#irc-noc-alert-bridge)                   | IRC + DNS + SMTP + Syslog                | DNS-driven status to an ops channel, audit, emailed digest       |
-| [Idempotent Webhook Fan-Out](#idempotent-webhook-fan-out)       | Redis + DNS + Syslog + SMTP              | SET NX dedupe across isolates, queue + pub/sub fan-out, audit    |
+| Recipe                                                                | Modules                                  | What it proves                                                                                                   |
+| --------------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [Mail Service Stack](#mail-service-stack)                             | SMTP + IMAP + POP3 + LDAP + Syslog       | LDAP recipient validation, cross-protocol consistency, audit                                                     |
+| [Secure Deploy/Ops](#secure-deployops)                                | SSH + SFTP                               | Exec, upload+resume, shell tail, clean disconnect                                                                |
+| [Browser Terminal](#browser-terminal)                                 | SSH + Workers WebSocket                  | xterm.js on a pty: keys, output, resize, auth + host-key gate                                                    |
+| [CI / Observability](#ci--observability)                              | Syslog + SMTP + IMAP                     | Structured logs -> error alert -> verified email                                                                 |
+| [Realtime Chat](#realtime-chat)                                       | WebSocket + NATS + LDAP + MQTT           | Auth, routing, presence, reconnect/ordering                                                                      |
+| [Resilience & Recovery](#resilience--recovery)                        | NATS (JetStream) + MQTT + Syslog         | Durable continuity, persistent-session drain                                                                     |
+| [Device Fleet Management](#device-fleet-management)                   | SSH + SFTP + MQTT + Syslog               | Telemetry, LWT offline, firmware push+resume                                                                     |
+| [HL7 Integration Engine](#hl7-integration-engine)                     | FTP + SFTP + MQTT + STOMP + Syslog       | Parse, fan-out, ack semantics, audit                                                                             |
+| [Mainframe Nightly Batch](#mainframe-nightly-batch)                   | FTP + SFTP + Syslog + SMTP               | Insecure-inside / secure-outside transfer                                                                        |
+| [Passive-FTP Monitoring](#passive-ftp-monitoring)                     | FTP + Syslog + SMTP                      | PASV/EPSV, port pressure, failure alerting                                                                       |
+| [Scheduled Reports](#scheduled-reports)                               | SSH + SFTP + SMTP + Syslog               | Exec job, checksum, email attachment, failure alert                                                              |
+| [Transactional Messaging](#transactional-messaging)                   | STOMP + MQTT + NATS + Syslog             | STOMP commit/abort, ack modes, cross-broker bridge                                                               |
+| [Centralized Authentication](#centralized-authentication)             | LDAP + SSH + SFTP + Syslog               | LDAP bind + group gate for SSH/SFTP, audit                                                                       |
+| [Notification Fan-Out](#notification-fan-out)                         | NATS + WebSocket + MQTT + STOMP + Syslog | One event -> three transports, ordering, slow-consumer isolation                                                 |
+| [Credential-Protecting Gateway](#credential-protecting-gateway)       | LDAPS + SSH + SFTP + Syslog              | LDAPS fail-closed, no downgrade, server-identity gate                                                            |
+| [Certificate Lifecycle](#certificate-lifecycle)                       | LDAPS + Syslog + SMTP                    | Cert validation fails closed -> alert + audit                                                                    |
+| [Carrier SMS Delivery](#carrier-sms-delivery)                         | SMPP + SMS-over-email + Syslog + util    | Carrier SMPP delivery + receipt, email-gateway fallback, audit                                                   |
+| [SIP Messaging & Alerting](#sip-messaging--alerting)                  | SIP + Syslog                             | Register (RFC 5626), digest MESSAGE routing send+receive, audit                                                  |
+| [DNS Recovery Agent](#dns-recovery-agent)                             | DNS + SSH + SMTP + Syslog                | DNS discovery, SSH health probe + recovery, ordered audit, email                                                 |
+| [XMPP ChatOps Bot](#xmpp-chatops-bot)                                 | XMPP + SSH + Syslog + SMTP               | Chat command drives SSH exec + reply, audit, email-on-failure                                                    |
+| [IRC NOC Alert Bridge](#irc-noc-alert-bridge)                         | IRC + DNS + SMTP + Syslog                | DNS-driven status to an ops channel, audit, emailed digest                                                       |
+| [Idempotent Webhook Fan-Out](#idempotent-webhook-fan-out)             | Redis + DNS + Syslog + SMTP              | SET NX dedupe across isolates, queue + pub/sub fan-out, audit                                                    |
+| [Inbound Services Behind Spectrum](#inbound-services-behind-spectrum) | Inbound + Spectrum + SSH + FTP + servers | Router, DO hand-off, proxy, UDP flows, `-L` / `-D`, FTP active, syslog / NTP / STUN / SOCKS5 / DNS / FTP servers |
 
 ---
 
@@ -667,8 +668,9 @@ await send({
 });
 ```
 
-> The recipe calls for active-mode FTP; edgeport FTP is passive-only (Workers can't accept
-> inbound connections), so passive mode is used. The CRLF-terminated fixed-width records are
+> The recipe calls for active-mode FTP. Active mode needs a Spectrum port the server can dial
+> (see [Inbound Services Behind Spectrum](#inbound-services-behind-spectrum)), which the
+> integration setup does not have, so passive mode is used. The CRLF-terminated fixed-width records are
 > forwarded in BINARY mode and asserted byte-exact end to end - preserving them verbatim is a
 > binary-transfer property, since a spec-compliant FTP server normalizes CRLF in ASCII (TYPE A)
 > mode.
@@ -1432,6 +1434,304 @@ for await (const msg of sub) {
 **Use case:** at-least-once webhook delivery made effectively-once with shared edge state, then
 queued, fanned out, audited, and reported.
 
+## Inbound Services Behind Spectrum
+
+**Modules:** Inbound + Spectrum + SSH + FTP, [`inbound.spec.ts`](./test/integration/inbound.spec.ts)
+and the stock-client specs in `test/stock/`
+
+**Use case:** a Worker that serves public TCP and UDP ports: a game or database front end, an SSH
+bastion listener, an FTP data port.
+
+### Prerequisites
+
+- A Worker deployed with a `connect` handler, and a Spectrum application with that Worker as its
+  origin. Cloudflare's pages disagree on how many Worker-origin applications a zone gets; one
+  tested zone allowed one per transport. Confirm the count on yours; Enterprise zones need the
+  Spectrum add-on.
+- For UDP, compatibility date 2026-12-16 or later, or the `udp_ingress` flag. TCP needs neither.
+- A Cloudflare API token that can edit Spectrum applications and read Workers scripts, for the
+  helper. The helper takes the token, account id and zone id as arguments and reads no environment.
+
+See [Environment & Services](#environment--services) for the variables the other recipes read.
+
+### How a Connection Reaches Your Code
+
+Spectrum calls `connect(socket, env, ctx)` once per TCP connection and once per UDP flow, a flow
+being one client IP and source port. The socket closes when the returned promise settles, so a
+handler keeps the promise pending for as long as the connection should live. `createConnectRouter`
+reads the edge port from `socket.localAddress` and picks the handler for that protocol and port; a
+port with no handler is closed with no reply.
+
+### Durable Object Hand-Off
+
+A TCP `Socket` transfers over Workers RPC, so `handOff` passes it to an object's method and the
+Worker leaves the data path. The stub's own `connect(address)` is the outbound form and does not
+take a socket, so hand-off uses an ordinary RPC method (`accept` by default). The other way in is
+`stub.connect(flow.localAddress)`, which opens a socket whose far end is the object's own
+`connect(socket)` handler; the Worker then pipes the two and stays in the path.
+
+```typescript
+import { createConnectRouter, handOff, pipe } from 'edgeport/inbound';
+
+export default {
+	connect: createConnectRouter<Env>({
+		tcp: {
+			7000: handOff((flow, env) => env.WORLD.getByName('overworld')),
+			7001: (socket, flow, env) =>
+				pipe(socket, env.WORLD.getByName('overworld').connect(flow.localAddress))
+		}
+	})
+};
+```
+
+`pipe` copies both directions with half-close intact: one side's end closes the other side's
+writable and the opposite direction keeps running. A reader that stops reading holds the writer
+back, so a fast client cannot make the Worker buffer without bound. The first failure in either
+direction rejects `pipe` at once with a `ConnectionError`; close both sockets in a `finally`, as
+`proxyTo` does, because the other direction can stay pending until its socket closes.
+
+### UDP Flow Semantics
+
+- One chunk from `socket.readable` is one datagram, and an empty chunk is a valid datagram, not the
+  end of the flow.
+- A flow ends on an idle timeout. A later packet, or the same client after a NAT rebind, starts a
+  new invocation, so keep durable state in an object and per-flow state in local variables.
+- Replies go on the inbound flow only. A Worker has no outbound UDP socket, and a UDP `Socket`
+  cannot be passed over RPC.
+- Spectrum drops fragmented packets, so keep payloads under 1,200 bytes. `UdpFlows.reply` throws
+  `UdpPayloadTooLargeError` above that limit.
+- `UdpFlows.reply` to a client with no open flow throws `UdpNoFlowError`. The table lives in the
+  object's memory, so a restart empties it until each client sends its next datagram.
+- Datagrams of one flow reach the object one RPC at a time in arrival order. Separate flows run
+  in parallel.
+- Replies travel as one byte stream over RPC, so each carries a two-byte length that `udpBridge`
+  strips again before writing the datagram.
+- Spectrum hands the flow plain `Uint8Array` chunks. Local `wrangler dev` (workerd 1.20261210.1)
+  hands `Datagram` objects and its writable accepts only `Datagram` instances. `udpBridge` reads
+  either shape and writes the shape of the flow's first chunk, so replies start after the first
+  datagram arrives. A handler of your own must do the same to run in both places.
+- Local numbers for one flow of 64-byte datagrams (workerd under `wrangler dev`, loopback): the
+  stream bridge answers at p50 1.76 ms and p99 7.46 ms, and the return-value variant at p50
+  2.72 ms and p99 9.89 ms. Eight flows with eight datagrams in flight each reach about 2,630 and
+  2,680 datagrams per second. Only the stream bridge lets the object send without a datagram to
+  answer, which is why it ships.
+
+### Spectrum Setup Through the Helper
+
+```typescript
+import {
+	createSpectrumApp,
+	listSpectrumApps,
+	removeSpectrumApp,
+	workerTag
+} from 'edgeport/spectrum';
+
+const auth = { accountId: env.ACCOUNT_ID, zoneId: env.ZONE_ID, token: env.API_TOKEN };
+const tag = await workerTag(auth, 'game-edge'); // the origin is the Worker's tag, not its name
+const tcp = await createSpectrumApp(auth, {
+	hostname: 'play.example.com',
+	protocol: 'tcp',
+	port: 7000,
+	workerTag: tag
+});
+const udp = await createSpectrumApp(auth, {
+	hostname: 'play.example.com',
+	protocol: 'udp',
+	port: 9000,
+	workerTag: tag
+});
+console.log((await listSpectrumApps(auth)).length);
+await removeSpectrumApp(auth, tcp.id);
+await removeSpectrumApp(auth, udp.id);
+```
+
+Deploy the Worker before creating the application. The Worker's own Spectrum hostname cannot be
+dialed from inside the Worker, because outbound TCP to Cloudflare addresses is blocked.
+`startTls()` is refused on an inbound socket, so a STARTTLS protocol needs a backend that handles
+the upgrade.
+
+### SSH Listeners
+
+`localForward` (`-L`) carries each connection on a port to one target as seen from the SSH server;
+`dynamicForward` (`-D`) reads a SOCKS5 `CONNECT` first and carries the connection to the
+destination it names. Both take an `SshSession`, or a function returning one, so a Durable Object
+can keep one authenticated session open and share it across connections. The SSH server must allow
+TCP forwarding. `dynamicForward` takes the same control as `socks5Server`: `authenticate`, `allow`
+or `open: true`. It throws at construction without one, so a `-D` listener on a public port cannot
+be an open proxy by accident. `allow` runs before any channel opens, and a refusal is answered with
+"connection not allowed by ruleset". The stock-client specs drive them with `nc`, `ssh-keyscan` and
+`curl --socks5`.
+
+`session.forwardIn(bindAddress, bindPort, handler)` is `-R`: it sends `tcpip-forward`, and each
+connection the server takes arrives as a `forwarded-tcpip` channel that `handler` owns. Keep the
+session in a Durable Object. A stateless Worker drops its outbound connection when the request ends,
+and the server then closes the listener (seen against OpenSSH: the request is acknowledged, the
+port refuses connections once the request returns). A stock OpenSSH client binds the same fixture
+port, so a refusal from the fixture is its `sshd_config`: the linuxserver image reads
+`/config/sshd/sshd_config`, which sets `AllowTcpForwarding no`. Dropbear 2026.95 acknowledges
+`tcpip-forward` and never binds, so the `-R` specs use OpenSSH.
+
+### FTP Active Mode
+
+Keep an `FtpActivePort` in the Durable Object that runs the FTP session, add an `accept` method
+that calls `port.accept(socket, flow)`, and register `handOff` for the declared port. Pass the port
+as `active` when opening the session. The session announces the Spectrum address and port with
+`PORT` (`EPRT` for IPv6), and the server dials back for each transfer. The object serves the
+`connect()` hand-off and the session in one I/O context, which is what the runtime requires: a data
+socket created in a `connect()` request fails with `Cannot perform I/O on behalf of a different
+request` when a `fetch()` request uses it, and edgeport raises `FtpActiveContextError` instead.
+Set `allowFrom` so only the FTP server's address is accepted.
+
+### Protocol Servers
+
+`edgeport/syslog`, `edgeport/ntp`, `edgeport/stun`, `edgeport/dns`, `edgeport/ftp` and
+`edgeport/inbound` each export a handler for one inbound port. They run in the `connect()`
+invocation itself, so a stateless Worker serves them with no Durable Object. Three rules apply to
+every one.
+
+**One application per port and transport.** A Worker origin takes one port per Spectrum application
+and no range. DNS on port 53 over both transports is two applications (`protocol: 'udp'` and
+`protocol: 'tcp'`), each pointing at the same Worker. A client that retries a truncated UDP answer
+over TCP uses the same port number, so declare both. The zone used to test these servers refused a
+second UDP application (error 11034), so confirm your zone's application count before you plan on
+several ports.
+
+**UDP replies stay at 1,200 bytes.** `udpResponder` throws `UdpPayloadTooLargeError` for a larger
+reply and that ends the flow, so a server that can build a long answer has to cut it first. The DNS
+server does this itself: when the answer does not fit the UDP ceiling (1,200 bytes, lowered to the
+client's EDNS size, or 512 without EDNS) it sends the question with the truncated bit set and no
+records, and the client asks again over TCP.
+
+**The client address is `flow.remoteAddress`.** Spectrum gives a Worker origin the original
+client's IP and source port on the socket and sends no PROXY header. STUN, per-peer limits and the
+FTP bounce check read it. A platform that reports none leaves the empty string: STUN answers 500,
+the FTP server refuses `PORT`, and limits share one budget for the unknown peer.
+
+#### Limits and Exposure
+
+A public port is open to the internet. Give each server a `limiter` (a `PeerLimiter`, ideally held in
+a Durable Object when more than one isolate serves the port). `socks5Server` and `dynamicForward`
+throw at construction unless one of `authenticate`, `allow` or `open: true` is set, since a handler
+with none of them proxies anything for anyone. A public SOCKS port should set `authenticate` or
+`allow`; `open: true` is the explicit opt-in for an open proxy. The FTP server refuses a data address that is not the control client's, and any port under
+1024, unless `allowThirdPartyData` is set; that setting turns the server into a bounce relay, so
+leave it off unless the clients sit behind a gateway on another address.
+
+#### FTP Storage
+
+`ftpServer` takes an `FtpFileSystem` (stat, list, read, write, delete, mkdir, rmdir, rename). The
+server resolves every path to an absolute normalized form before the call, so an implementation
+never sees `..`. An error from any method is answered as `550` without its message. `filesystem`
+can be a function of the login, which is how one server gives each user a separate root. Back it
+with R2 or object storage; `memoryFileSystem` forgets everything when the isolate does.
+
+Data moves by `PORT` or `EPRT`: the server dials the client, so a client behind a NAT or a firewall
+that blocks inbound connections cannot transfer files. `AUTH TLS` is refused with `534`, since a
+Worker cannot terminate TLS. Put the service behind a Spectrum edge TLS setting on an Enterprise
+zone if you need FTPS.
+
+#### Syslog Delivery
+
+`onMessage` runs once per message in arrival order, and a throw ends the TCP connection or the UDP
+flow. To keep a slow sink from stalling the stream, write to a queue or a Durable Object method and
+return. Over TCP a frame past `maxMessageBytes` (16 KiB by default) closes the connection.
+
+### SSH and SFTP Server
+
+`sshServer` is a handler for one inbound TCP port. It reads the client's identification, negotiates
+curve25519 or nistp256 key exchange, signs the exchange hash with your host key, authenticates the
+user through your callbacks, and then serves `session` channels. Unlike the protocol servers above,
+give it a Durable Object. The object keeps the socket, the handler's streams and the storage behind
+an SFTP store in one I/O context, which is what a socket needs (the same reason `FtpActivePort`
+lives in one). Register the port with `handOff` and call the handler from the object's
+`accept(socket, flow)`, as in the README. A Worker `connect()` handler can run it directly for a
+session that never leaves its invocation.
+
+**Host keys.** `hostKeys` is a list of `{ pem, passphrase? }` or `CryptoKey` values, or a function of
+the flow and `env` that returns one. Read the PEM from a secret binding; the library never reads the
+environment and never stores a key. Run `generateHostKey()` once outside the Worker, store `pem` as
+the secret, and publish `publicKey` or `fingerprint` so clients can pin it. A key generated at
+request time would differ on each start and every client would warn. The server signs with one key
+per algorithm (the first of each algorithm wins) and offers exactly the algorithms of the keys it
+holds. To rotate without a warning on every client, add a second key of another algorithm (an
+ECDSA key beside the Ed25519 one), let clients learn it, and only then replace the first. Replacing
+a key of the same algorithm shows a changed-host-key warning to every client that pinned the old
+one. Error messages from a key that fails to load never carry key bytes.
+
+**Logins.** Give `authenticatePassword`, `authenticatePublicKey`, or both. A callback returns `true`
+to accept; a throw counts as a refusal. Every failure gets the same reply, so the server does not
+tell a client whether a user exists. A password callback should compare in constant time against a
+stored hash. A public-key callback decides whether this user may use this key (compare
+`key.fingerprint` or `key.blob` with an `authorized_keys` value); edgeport checks the signature
+itself, rejects `ssh-rsa` with SHA-1, and rejects RSA keys under 2048 bits. OpenSSH 9.6 signed an
+RSA login with SHA-1 until the server sent `server-sig-algs`, so edgeport sends it to any client
+that offers `ext-info-c`. `maxAuthTries` (6), `authTimeoutMs` (30 s for the handshake and login
+together) and a `limiter` bound what an anonymous client can cost. `onAuth` reports each attempt
+with the user, the method, the verdict, the client address and a key fingerprint; it never carries
+a password or a key blob.
+
+**Sessions.** `exec`, `shell` and `subsystems` take handlers. Each gets `stdin`, `write` (stdout),
+`writeError` (stderr), the `pty` the client asked for, `onResize`, the environment names listed in
+`acceptEnv`, and a `signal` that aborts when the channel closes. A returned number is the exit
+status. A throw ends the channel with status 1 and sends the client nothing about the error. Read
+`stdin`, or cancel it, because unread input holds the client's send window shut. A request with no
+handler is refused, and so is a second `exec` on one channel. `maxChannels` (10) caps open channels,
+and a keepalive request every 30 seconds closes a connection after three silent intervals.
+
+The transport uses strict key exchange (`kex-strict-s-v00@openssh.com`) with any client that offers
+it, which resets the packet counters at each key change and rejects extra packets during the
+exchange. That closes the Terrapin prefix-truncation attack for those clients. The edgeport SSH
+client offers it too, so a client and server built on edgeport negotiate it with each other.
+`rekeyThresholdBytes` sets how much traffic passes before the server starts a key re-exchange of
+its own (1 GiB by default, 0 for never); the client can start one at any time.
+
+**SFTP.** `sftpSubsystem(fs)` serves version 3 from an `SftpFileSystem` (stat, list, offset reads
+and writes, truncate, delete, mkdir, rmdir, rename, and an optional `setAttributes`). Every path
+reaches the store absolute and normalized, so it never sees `..`. A store throws
+`SftpStatusError` to pick the status, and any other error becomes `FAILURE` with fixed text, never
+the error's message. `readOnly` answers `PERMISSION_DENIED` to every change. Pass a function in
+place of the store to give each login its own root. OpenSSH 9 `scp` uses SFTP, so `scp -s` works;
+legacy `scp -O` runs `scp -t` through your `exec` handler and gets nothing unless you write one.
+Requests run one at a time in arrival order, a packet over 256 KiB ends the session, and a
+session holds at most 64 open handles.
+
+**What was run.** Against OpenSSH 9.6 on loopback through `wrangler dev` (`test/stock/ssh-server.spec.ts`):
+`ssh-keyscan`, a password login with an `SSH_ASKPASS` helper, Ed25519, ECDSA and RSA key logins, a
+refused key, exit status and stderr, a 3 MiB reply under flow control, a client rekey every 64 KiB,
+a server rekey every 64 KiB, strict key exchange under `chacha20-poly1305@openssh.com` and
+`aes256-ctr` as `ssh -vvv` reports it, a pty shell, `sftp` in batch mode and `scp -s` of a 1 MiB file both ways. A subset ran against a
+deployed Worker through a Spectrum TCP application: `ssh-keyscan` (twice, with the same key), a key
+login with an exec, `sftp get`, `scp -s` of 1 MiB both ways and a refused key. The client address
+the handler saw was the real one.
+
+### Local Testing
+
+`wrangler dev` takes `connect` triggers, so the router, hand-off, proxy and UDP bridge run on a
+laptop with no Spectrum application:
+
+```jsonc
+{
+	"compatibility_date": "2026-12-16",
+	"connect": [
+		{ "protocol": "tcp", "port": 8788 },
+		{ "protocol": "udp", "port": 9000, "idle_timeout_ms": 30000 }
+	]
+}
+```
+
+`nc localhost 8788` opens a TCP connection and `nc -u -w 1 localhost 9000` sends a datagram.
+`idle_timeout_ms` and `max_pending_bytes` on a UDP trigger simulate the flow timeout and burst
+drops. The repository's `test/inbound/` folder holds a worker that serves every
+piece on loopback ports, started by the integration run's global setup. Connect triggers bind
+loopback only (`wrangler dev --ip` does not move them), so a server in a container reaches one
+through a relay on the container network's gateway; the stock suite starts that relay itself.
+
+The servers run against stock clients in `test/stock/servers.spec.ts`: `logger`, busybox `ntpd`,
+`turnutils_stunclient`, `curl --socks5`, `dig` over UDP and TCP, and `curl -P -` for FTP. The
+clients that are not on every machine come from the `tools` image (`docker/tools`, built by
+`bun run test:stock`) and run on the host network, which reaches the loopback triggers on Linux.
+`sntp` and `ntpdig` take no port, so NTP is checked with `ntpd -p host:port`.
+
 ## Reading SSH Channel Output
 
 Every SSH channel (`shell`, `execStream`, `subsystem`, `forwardOut`) applies SSH flow control
@@ -1463,7 +1763,8 @@ output pile up in memory without limit; now it pauses the server instead.
 - **Plaintext transports:** GreenMail's plaintext mail ports are used with `tls: 'off'`
   (workerd rejects GreenMail's self-signed cert on the implicit-TLS ports).
 - **Port forwarding:** SSH `forwardOut` (direct-tcpip) is verified against Dropbear, which
-  permits TCP forwarding (`linuxserver/openssh` disables it by default).
+  permits TCP forwarding. `linuxserver/openssh` disables it by default; the fixture's init script
+  turns it on in `/config/sshd/sshd_config` for the `-R` specs.
 - **JetStream:** the NATS server runs with `-js` enabled for the recovery recipe.
 - **SMPP:** the `ukarim/smscsim` SMSC simulator accepts any bind, returns a `message_id` on
   `submit_sm`, and emits a delivery-receipt `deliver_sm` (`stat:DELIVRD`) a couple of seconds

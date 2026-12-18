@@ -5,7 +5,9 @@ TypeScript TCP-protocol library for the **Cloudflare Workers** runtime built on
 NATS, MQTT (+ MQTT-over-WS), STOMP, FTP, LDAP/LDAPS, Syslog, SMPP (v3.4 ESME), SIP + MSRP
 (the RCS chat protocol family; signaling/messaging only, no RTP media, no carrier RCS), DNS
 (over TCP, RFC 1035 + 7766), XMPP (RFC 6120/6121 + pubsub), IRC (RFC 2812 + IRCv3), Redis
-(RESP2 + RESP3). Also
+(RESP2 + RESP3). Inbound TCP and UDP behind Cloudflare Spectrum (`edgeport/inbound`, plus the
+`edgeport/spectrum` REST helper, SSH `-L` / `-D` listeners, FTP active mode, and syslog, NTP,
+STUN, SOCKS5, DNS, FTP and SSH (with SFTP) servers). Also
 `edgeport/util` (transport-free hex/base64/random/retry/address/timeout helpers) and SMTP
 email-to-SMS gateways (`sendSms`).
 Runtime deps: `@noble/ciphers` (SSH ChaCha) and `bcrypt-pbkdf` (encrypted OpenSSH keys) - both
@@ -31,6 +33,43 @@ Workers-compatible, external.
   `workersRefusal` to it; the Cloudflare range lists in `src/core/cloudflare-ranges.ts` carry
   their fetch date and sha256, so refresh them from `https://www.cloudflare.com/ips-v4` / `ips-v6`.
 
+## Inbound half (v1.2)
+
+- `src/inbound/` serves what Spectrum forwards to a Worker's `connect(socket, env, ctx)` handler:
+  `createConnectRouter` (dispatch by `socket.protocol` and the port in `localAddress`), `handOff`
+  (RPC hand-off of a TCP socket to a Durable Object method), `pipe` / `proxyTo`, and the UDP
+  bridge (`udpBridge`, `UdpFlows`). `src/spectrum/` is the REST helper (create, list, remove an
+  application, find a Worker tag); it takes account id, zone id and token as arguments and never
+  reads the environment. `src/ssh/forward.ts` (`localForward`, `dynamicForward`) and
+  `src/ftp/active.ts` (`FtpActivePort`) are the SSH `-L` / `-D` and FTP active-mode listeners;
+  `session.forwardIn` (`src/ssh/connection.ts`) is `-R`. Active mode and `-R` both hold I/O that
+  must outlive or share a request, so each lives in a Durable Object (`FtpActiveContextError` when
+  a data socket crosses requests).
+- Server halves, each one handler for a `createConnectRouter` table: `udpResponder`, `PeerLimiter` /
+  `limitPeers` and `proxyHeader` (`proxyTo({ proxyProtocol })`) in `src/inbound/`; `socks5Server`
+  (`src/inbound/socks.ts`, its handshake also serves SSH `-D`); `syslogReceiver` / `parseSyslog`
+  (`src/syslog/server.ts`); `ntpServer` (`src/ntp/`, subpath `edgeport/ntp`); `stunServer`
+  (`src/stun/`, `edgeport/stun`); `dnsServer` / `staticZone` (`src/dns/server.ts`); `ftpServer` /
+  `memoryFileSystem` (`src/ftp/server.ts`, PORT and EPRT data dialled out, no passive mode);
+  `sshServer` (`src/ssh/server.ts`, in `edgeport/ssh`) with `sftpSubsystem` /
+  `memorySftpFileSystem` (`src/sftp/server.ts`, in `edgeport/sftp`) and `generateHostKey`
+  (`src/crypto/hostkey.ts`, in `edgeport/crypto`). The SSH server runs in a Durable Object (one I/O
+  context for the socket, the handler streams and the store); the server role of the transport is
+  `SshTransport.serverHandshake`, and `SshConnection` takes `SshServerHooks` to serve session
+  channels with the client's `SshChannel`. The
+  client address is `flow.remoteAddress`; UDP replies stay at 1,200 bytes. Those that dial out
+  (SOCKS5, FTP data) have `_xWith(opts, load)` seams like `_proxyWith`.
+- The import invariant holds: nothing here imports `cloudflare:sockets`. The inbound socket is typed
+  structurally (`InboundSocket`), and the one outbound socket (`proxyTo`) opens through
+  `_openRuntimeSocket` in `src/core/socket.ts`, which imports the module lazily.
+- Platform facts: a TCP `Socket` transfers over RPC (as an argument to an ordinary method; a stub's
+  `connect` reads its argument as an address), a UDP `Socket` does not, there is no outbound UDP,
+  one UDP chunk is one datagram (keep replies at 1,200 bytes or less; local workerd hands
+  `Datagram` objects and writes only those, Spectrum hands `Uint8Array`, and `udpBridge` follows the
+  first chunk's shape), and `startTls()` is refused
+  on an inbound socket. workerd leaves an idle `pipeTo` pending when its abort signal fires, so
+  `pipe` rejects at the first failure and callers close both sockets.
+
 ## SSH crypto notes (the high-risk code)
 
 - ChaCha20-Poly1305 is absent from Workers WebCrypto; `chacha20-poly1305@openssh.com` is
@@ -42,6 +81,24 @@ Workers-compatible, external.
 - Exchange hash H uses `string Q_C, string Q_S` (raw keys), `mpint K` - not classic-DH
   `mpint e/f`. Key derivation is RFC 4253 7.2 (`src/ssh/kex/exchange-hash.ts`).
 - The decisive check for all of this is the live handshake, not the KATs.
+- Server role: the exchange hash is the same function with Q_C read from `KEX_ECDH_INIT` and Q_S
+  our own key; the server signs H, installs S2C for sending and C2S for reading, and negotiates in
+  the client's preference order (`negotiateServer`). It offers `kex-strict-s-v00@openssh.com` (sequence
+  numbers reset at NEWKEYS, first packet must be KEXINIT) and sends `server-sig-algs` to a client that
+  offers `ext-info-c`; without that OpenSSH signs RSA logins with SHA-1. `test/kat/ssh-server-kex.spec.ts`
+  pins H and the derived keys against a node:crypto computation.
+- Strict kex (Terrapin, CVE-2023-48795) runs in both roles in `SshTransport`: the client adds
+  `kex-strict-c-v00@openssh.com` to its first KEXINIT only (`buildKexInit(prefs, true)`) and strict is
+  on when the peer lists the `-s-` marker. Then each side resets its sequence number to 0 right after
+  sending and after receiving NEWKEYS (every exchange, rekeys included), the peer's KEXINIT must be
+  packet 1, and during the first exchange any message but the expected kex message (IGNORE and DEBUG
+  included) is a `ProtocolError`. `test/kat/ssh-strict-kex.spec.ts` checks both roles against a peer
+  written with `node:crypto` alone; `test/stock/ssh-client.spec.ts` and `ssh-server.spec.ts` check
+  OpenSSH 9.6 (`kex_choose_conf: will use strict KEX ordering` in its log and in `ssh -vvv`).
+- Host keys come only from the caller (a secret binding) and are loaded with `loadUserKey`; load
+  errors are replaced by a fixed message with no cause, and no password, key or blob reaches an event,
+  a log or an error. workerd accepts an EC or RSA PKCS#8 key under the Ed25519 name and fails later,
+  so `importPkcs8` reads the algorithm OID first.
 
 ## Commands
 
@@ -50,6 +107,7 @@ bun run typecheck                              # tsc --noEmit
 bun run test                                   # gate: unit + KAT (hermetic, no docker)
 docker compose -f docker/compose.yml up -d --wait
 INTEGRATION=1 bun run test                     # integration under workerd vs real servers
+bun run test:stock                             # stock clients (curl, nc, ssh-keyscan) vs the inbound worker
 docker compose -f docker/compose.yml down -v
 bun run build                                  # bundle + emit d.ts to dist/
 bun run docs:build                             # TypeDoc -> ./typedoc
@@ -64,6 +122,34 @@ bun run prettier                               # format
    `docker/compose.yml` (images pinned as `tag@sha256:digest` - readable version + reproducible
    digest; docker pulls by digest, the tag is for humans/Renovate), run under `workerd` via
    `@cloudflare/vitest-plugin`. Integration runs serially (shared servers).
+
+4. **Inbound** (`test/inbound/`, driven by `test/integration/inbound.spec.ts` and `test/stock/`) -
+   the `connect` handler cannot be called from inside a vitest worker, so the integration global
+   setup (`test/inbound/global-setup.ts`, started when `INTEGRATION=1`) runs `wrangler dev` on
+   `test/inbound/wrangler.jsonc` with `connect` triggers on loopback ports 18788-18798 (TCP) and
+   19000-19001 (UDP) plus node upstreams on 18791-18793 (echo, slow sink, byte-count control).
+   The integration spec dials them with `connectRaw` from inside workerd; `test/stock/` (plain
+   node, `vitest.stock.config.mts`) uses `curl --socks5`, `ssh-keyscan` and `nc` against the same
+   worker, which forwards through the Dropbear service. `test:stock` sets `EDGEPORT_FTP_GATEWAY`,
+   which relays the FTP active-mode dial-back from the compose gateway (`172.28.0.1`, pinned in
+   `docker/compose.yml`) to the loopback trigger, since the connect triggers bind loopback only
+   (`wrangler dev --ip` does not move them). That relay is test-only; production gets the public
+   port from Spectrum. The SSH server runs from the same worker on port 2210 (`SshdObject`, a host
+   key made on first use, client keys authorized through `/ssh-authorize`; port 2211 is the same
+   server with `rekeyThresholdBytes` at 64 KiB, for the server-initiated rekey check);
+   `test/stock/ssh-server.spec.ts` drives it with `ssh`, `sftp`, `scp` and `ssh-keyscan` from the
+   host and needs no container. `test/stock/ssh-client.spec.ts` runs the edgeport client (worker
+   path `/ssh-client`) against OpenSSH 9.6 in the `docker/openssh96` image (Ubuntu 24.04, debug log
+   read back with `docker logs`); `test:stock` builds that image beside `tools`. The `-R` stock check runs against the OpenSSH fixture (its init script edits
+   `/config/sshd/sshd_config`, the file the daemon reads), never Dropbear, which acknowledges
+   `tcpip-forward` without binding.
+   UDP has no client inside workerd, so the UDP bridge is covered by hermetic unit specs and
+   `test/inbound/bench-udp.ts` (run it against a live `wrangler dev`). The server halves
+   (`test/stock/servers.spec.ts`) use ports 18080/18081 (SOCKS5), 18478 and 19478 (STUN), 18514
+   and 19514 (syslog), 19053 (DNS, both transports), 19123 (NTP) and 2123 (FTP), against `logger`,
+   busybox `ntpd`, `turnutils_stunclient`, `curl` and `dig`. The ones not on every machine run from
+   the `tools` image (`docker/tools`, built by `test:stock`) with `--network host`; `sntp` and
+   `ntpdig` take no port, which is why NTP uses `ntpd -p host:port`.
 
 **Maximize coverage when writing tests (applies to the whole project).** Coverage is measured on
 the gate run (unit + KAT, `istanbul` over `src/**`); integration does not count toward it. Take the
