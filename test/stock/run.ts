@@ -11,9 +11,11 @@ export function tool(cmd: string, args: string[]) {
 
 export function run(cmd: string, args: string[]): Promise<{ code: number; out: string }> {
 	return new Promise((resolve) => {
-		execFile(cmd, args, { timeout: 30000 }, (err, stdout, stderr) => {
+		const child = execFile(cmd, args, { timeout: 30000 }, (err, stdout, stderr) => {
 			const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
 			resolve({ code, out: stdout + stderr });
 		});
+		// curl's telnet:// blocks reading an open stdin and never reaches its --max-time
+		child.stdin?.end();
 	});
 }
