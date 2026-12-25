@@ -4,6 +4,8 @@ services:
     environment:
       # pre-register the two test accounts once on first container creation (SEPARATOR=;)
       CTL_ON_CREATE: 'register tester localhost testpass ; register tester2 localhost testpass'
+      # a random cookie can put a slash in the control socket's name, which fails every boot
+      ERLANG_COOKIE: edgeport
     volumes:
       - ./ejabberd.yml:/opt/ejabberd/conf/ejabberd.yml:ro
     healthcheck:
