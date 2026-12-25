@@ -177,6 +177,9 @@ services:
     restart: on-failure
     environment:
       CTL_ON_CREATE: 'register tester localhost testpass ; register tester2 localhost testpass'
+      # ejabberd names its control socket after a base64 hash of the cookie; a random cookie puts a
+      # slash in that name about one boot in seven, and then every restart fails with enoent
+      ERLANG_COOKIE: edgeport
     volumes:
       - ./xmpp/ejabberd.yml:/opt/ejabberd/conf/ejabberd.yml:ro
     healthcheck:
