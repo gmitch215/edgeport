@@ -1,5 +1,5 @@
-<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>ADVANCED_USAGE | edgeport - v1.1.1</title><meta name="description" content="Documentation for edgeport"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
-<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">edgeport - v1.1.1</a>
+<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>ADVANCED_USAGE | edgeport - v1.2.0</title><meta name="description" content="Documentation for edgeport"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">edgeport - v1.2.0</a>
 <div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
 <ul role="listbox" id="tsd-search-results"></ul>
 <div id="tsd-search-status" aria-live="polite" aria-atomic="true">
@@ -14,7 +14,7 @@
 multi-protocol workflows - the kind of &quot;interface engine&quot; / &quot;edge ops&quot; wiring that real
 deployments need - with a runnable code sketch for each, and points at the integration test
 that exercises it end-to-end against real servers under <code>workerd</code>.</p>
-<p>Every recipe below has a corresponding spec in <a href="../media/recipes"><code>test/integration/recipes/</code></a>
+<p>Every recipe below has a corresponding spec in <code>test/integration/recipes/</code>
 that runs against the Dockerized servers in <a href="../media/compose.yml"><code>docker/compose.yml</code></a>.
 Run them with:</p>
 <pre><code class="sh"><span class="hl-0">docker</span><span class="hl-1"> </span><span class="hl-2">compose</span><span class="hl-1"> </span><span class="hl-6">-f</span><span class="hl-1"> </span><span class="hl-2">docker/compose.yml</span><span class="hl-1"> </span><span class="hl-2">up</span><span class="hl-1"> </span><span class="hl-6">-d</span><span class="hl-1"> </span><span class="hl-6">--wait</span><br/><span class="hl-5">INTEGRATION</span><span class="hl-1">=</span><span class="hl-2">1</span><span class="hl-1"> </span><span class="hl-0">bunx</span><span class="hl-1"> </span><span class="hl-2">vitest</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">test/integration/recipes</span><br/><span class="hl-0">docker</span><span class="hl-1"> </span><span class="hl-2">compose</span><span class="hl-1"> </span><span class="hl-6">-f</span><span class="hl-1"> </span><span class="hl-2">docker/compose.yml</span><span class="hl-1"> </span><span class="hl-2">down</span><span class="hl-1"> </span><span class="hl-6">-v</span>
@@ -313,6 +313,11 @@ the <a href="https://developers.cloudflare.com/email-service/api/send-emails/smt
 <td>Redis + DNS + Syslog + SMTP</td>
 <td>SET NX dedupe across isolates, queue + pub/sub fan-out, audit</td>
 </tr>
+<tr>
+<td><a href="#inbound-services-behind-spectrum">Inbound Services Behind Spectrum</a></td>
+<td>Inbound + Spectrum + SSH + FTP + servers</td>
+<td>Router, DO hand-off, proxy, UDP flows, <code>-L</code> / <code>-D</code>, FTP active, syslog / NTP / STUN / SOCKS5 / DNS / FTP servers</td>
+</tr>
 </tbody>
 </table>
 <hr>
@@ -561,8 +566,9 @@ email goes out over SMTP at the end.</p>
 </code><button type="button">Copy</button></pre>
 
 <blockquote>
-<p>The recipe calls for active-mode FTP; edgeport FTP is passive-only (Workers can't accept
-inbound connections), so passive mode is used. The CRLF-terminated fixed-width records are
+<p>The recipe calls for active-mode FTP. Active mode needs a Spectrum port the server can dial
+(see <a href="#inbound-services-behind-spectrum">Inbound Services Behind Spectrum</a>), which the
+integration setup does not have, so passive mode is used. The CRLF-terminated fixed-width records are
 forwarded in BINARY mode and asserted byte-exact end to end - preserving them verbatim is a
 binary-transfer property, since a spec-compliant FTP server normalizes CRLF in ASCII (TYPE A)
 mode.</p>
@@ -829,6 +835,221 @@ same connection, which RESP2 forbids:</p>
 
 <p><strong>Use case:</strong> at-least-once webhook delivery made effectively-once with shared edge state, then
 queued, fanned out, audited, and reported.</p>
+<h2 id="inbound-services-behind-spectrum" class="tsd-anchor-link">Inbound Services Behind Spectrum<a href="#inbound-services-behind-spectrum" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p><strong>Modules:</strong> Inbound + Spectrum + SSH + FTP, <a href="../media/inbound.spec.ts"><code>inbound.spec.ts</code></a>
+and the stock-client specs in <code>test/stock/</code></p>
+<p><strong>Use case:</strong> a Worker that serves public TCP and UDP ports: a game or database front end, an SSH
+bastion listener, an FTP data port.</p>
+<h3 id="prerequisites-22" class="tsd-anchor-link">Prerequisites<a href="#prerequisites-22" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li>A Worker deployed with a <code>connect</code> handler, and a Spectrum application with that Worker as its
+origin. Cloudflare's pages disagree on how many Worker-origin applications a zone gets; one
+tested zone allowed one per transport. Confirm the count on yours; Enterprise zones need the
+Spectrum add-on.</li>
+<li>For UDP, compatibility date 2026-12-16 or later, or the <code>udp_ingress</code> flag. TCP needs neither.</li>
+<li>A Cloudflare API token that can edit Spectrum applications and read Workers scripts, for the
+helper. The helper takes the token, account id and zone id as arguments and reads no environment.</li>
+</ul>
+<p>See <a href="#environment--services">Environment &amp; Services</a> for the variables the other recipes read.</p>
+<h3 id="how-a-connection-reaches-your-code" class="tsd-anchor-link">How a Connection Reaches Your Code<a href="#how-a-connection-reaches-your-code" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Spectrum calls <code>connect(socket, env, ctx)</code> once per TCP connection and once per UDP flow, a flow
+being one client IP and source port. The socket closes when the returned promise settles, so a
+handler keeps the promise pending for as long as the connection should live. <code>createConnectRouter</code>
+reads the edge port from <code>socket.localAddress</code> and picks the handler for that protocol and port; a
+port with no handler is closed with no reply.</p>
+<h3 id="durable-object-hand-off" class="tsd-anchor-link">Durable Object Hand-Off<a href="#durable-object-hand-off" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>A TCP <code>Socket</code> transfers over Workers RPC, so <code>handOff</code> passes it to an object's method and the
+Worker leaves the data path. The stub's own <code>connect(address)</code> is the outbound form and does not
+take a socket, so hand-off uses an ordinary RPC method (<code>accept</code> by default). The other way in is
+<code>stub.connect(flow.localAddress)</code>, which opens a socket whose far end is the object's own
+<code>connect(socket)</code> handler; the Worker then pipes the two and stays in the path.</p>
+<pre><code class="typescript"><span class="hl-4">import</span><span class="hl-1"> { </span><span class="hl-5">createConnectRouter</span><span class="hl-1">, </span><span class="hl-5">handOff</span><span class="hl-1">, </span><span class="hl-5">pipe</span><span class="hl-1"> } </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;edgeport/inbound&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-4">export</span><span class="hl-1"> </span><span class="hl-4">default</span><span class="hl-1"> {</span><br/><span class="hl-1">	</span><span class="hl-5">connect:</span><span class="hl-1"> </span><span class="hl-0">createConnectRouter</span><span class="hl-1">&lt;</span><span class="hl-7">Env</span><span class="hl-1">&gt;({</span><br/><span class="hl-1">		</span><span class="hl-5">tcp:</span><span class="hl-1"> {</span><br/><span class="hl-1">			</span><span class="hl-10">7000</span><span class="hl-5">:</span><span class="hl-1"> </span><span class="hl-0">handOff</span><span class="hl-1">((</span><span class="hl-5">flow</span><span class="hl-1">, </span><span class="hl-5">env</span><span class="hl-1">) </span><span class="hl-6">=&gt;</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">WORLD</span><span class="hl-1">.</span><span class="hl-0">getByName</span><span class="hl-1">(</span><span class="hl-2">&#39;overworld&#39;</span><span class="hl-1">)),</span><br/><span class="hl-1">			</span><span class="hl-10">7001</span><span class="hl-5">:</span><span class="hl-1"> (</span><span class="hl-5">socket</span><span class="hl-1">, </span><span class="hl-5">flow</span><span class="hl-1">, </span><span class="hl-5">env</span><span class="hl-1">) </span><span class="hl-6">=&gt;</span><br/><span class="hl-1">				</span><span class="hl-0">pipe</span><span class="hl-1">(</span><span class="hl-5">socket</span><span class="hl-1">, </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">WORLD</span><span class="hl-1">.</span><span class="hl-0">getByName</span><span class="hl-1">(</span><span class="hl-2">&#39;overworld&#39;</span><span class="hl-1">).</span><span class="hl-0">connect</span><span class="hl-1">(</span><span class="hl-5">flow</span><span class="hl-1">.</span><span class="hl-5">localAddress</span><span class="hl-1">))</span><br/><span class="hl-1">		}</span><br/><span class="hl-1">	})</span><br/><span class="hl-1">};</span>
+</code><button type="button">Copy</button></pre>
+
+<p><code>pipe</code> copies both directions with half-close intact: one side's end closes the other side's
+writable and the opposite direction keeps running. A reader that stops reading holds the writer
+back, so a fast client cannot make the Worker buffer without bound. The first failure in either
+direction rejects <code>pipe</code> at once with a <code>ConnectionError</code>; close both sockets in a <code>finally</code>, as
+<code>proxyTo</code> does, because the other direction can stay pending until its socket closes.</p>
+<h3 id="udp-flow-semantics" class="tsd-anchor-link">UDP Flow Semantics<a href="#udp-flow-semantics" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li>One chunk from <code>socket.readable</code> is one datagram, and an empty chunk is a valid datagram, not the
+end of the flow.</li>
+<li>A flow ends on an idle timeout. A later packet, or the same client after a NAT rebind, starts a
+new invocation, so keep durable state in an object and per-flow state in local variables.</li>
+<li>Replies go on the inbound flow only. A Worker has no outbound UDP socket, and a UDP <code>Socket</code>
+cannot be passed over RPC.</li>
+<li>Spectrum drops fragmented packets, so keep payloads under 1,200 bytes. <code>UdpFlows.reply</code> throws
+<code>UdpPayloadTooLargeError</code> above that limit.</li>
+<li><code>UdpFlows.reply</code> to a client with no open flow throws <code>UdpNoFlowError</code>. The table lives in the
+object's memory, so a restart empties it until each client sends its next datagram.</li>
+<li>Datagrams of one flow reach the object one RPC at a time in arrival order. Separate flows run
+in parallel.</li>
+<li>Replies travel as one byte stream over RPC, so each carries a two-byte length that <code>udpBridge</code>
+strips again before writing the datagram.</li>
+<li>Spectrum hands the flow plain <code>Uint8Array</code> chunks. Local <code>wrangler dev</code> (workerd 1.20261210.1)
+hands <code>Datagram</code> objects and its writable accepts only <code>Datagram</code> instances. <code>udpBridge</code> reads
+either shape and writes the shape of the flow's first chunk, so replies start after the first
+datagram arrives. A handler of your own must do the same to run in both places.</li>
+<li>Local numbers for one flow of 64-byte datagrams (workerd under <code>wrangler dev</code>, loopback): the
+stream bridge answers at p50 1.76 ms and p99 7.46 ms, and the return-value variant at p50
+2.72 ms and p99 9.89 ms. Eight flows with eight datagrams in flight each reach about 2,630 and
+2,680 datagrams per second. Only the stream bridge lets the object send without a datagram to
+answer, which is why it ships.</li>
+</ul>
+<h3 id="spectrum-setup-through-the-helper" class="tsd-anchor-link">Spectrum Setup Through the Helper<a href="#spectrum-setup-through-the-helper" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<pre><code class="typescript"><span class="hl-4">import</span><span class="hl-1"> {</span><br/><span class="hl-1">	</span><span class="hl-5">createSpectrumApp</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">listSpectrumApps</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">removeSpectrumApp</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">workerTag</span><br/><span class="hl-1">} </span><span class="hl-4">from</span><span class="hl-1"> </span><span class="hl-2">&#39;edgeport/spectrum&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">auth</span><span class="hl-1"> = { </span><span class="hl-5">accountId:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">ACCOUNT_ID</span><span class="hl-1">, </span><span class="hl-5">zoneId:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">ZONE_ID</span><span class="hl-1">, </span><span class="hl-5">token:</span><span class="hl-1"> </span><span class="hl-5">env</span><span class="hl-1">.</span><span class="hl-8">API_TOKEN</span><span class="hl-1"> };</span><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">tag</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">workerTag</span><span class="hl-1">(</span><span class="hl-5">auth</span><span class="hl-1">, </span><span class="hl-2">&#39;game-edge&#39;</span><span class="hl-1">); </span><span class="hl-3">// the origin is the Worker&#39;s tag, not its name</span><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">tcp</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">createSpectrumApp</span><span class="hl-1">(</span><span class="hl-5">auth</span><span class="hl-1">, {</span><br/><span class="hl-1">	</span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-2">&#39;play.example.com&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">protocol:</span><span class="hl-1"> </span><span class="hl-2">&#39;tcp&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">port:</span><span class="hl-1"> </span><span class="hl-10">7000</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">workerTag:</span><span class="hl-1"> </span><span class="hl-5">tag</span><br/><span class="hl-1">});</span><br/><span class="hl-6">const</span><span class="hl-1"> </span><span class="hl-8">udp</span><span class="hl-1"> = </span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">createSpectrumApp</span><span class="hl-1">(</span><span class="hl-5">auth</span><span class="hl-1">, {</span><br/><span class="hl-1">	</span><span class="hl-5">hostname:</span><span class="hl-1"> </span><span class="hl-2">&#39;play.example.com&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">protocol:</span><span class="hl-1"> </span><span class="hl-2">&#39;udp&#39;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">port:</span><span class="hl-1"> </span><span class="hl-10">9000</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-5">workerTag:</span><span class="hl-1"> </span><span class="hl-5">tag</span><br/><span class="hl-1">});</span><br/><span class="hl-5">console</span><span class="hl-1">.</span><span class="hl-0">log</span><span class="hl-1">((</span><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">listSpectrumApps</span><span class="hl-1">(</span><span class="hl-5">auth</span><span class="hl-1">)).</span><span class="hl-5">length</span><span class="hl-1">);</span><br/><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">removeSpectrumApp</span><span class="hl-1">(</span><span class="hl-5">auth</span><span class="hl-1">, </span><span class="hl-5">tcp</span><span class="hl-1">.</span><span class="hl-5">id</span><span class="hl-1">);</span><br/><span class="hl-4">await</span><span class="hl-1"> </span><span class="hl-0">removeSpectrumApp</span><span class="hl-1">(</span><span class="hl-5">auth</span><span class="hl-1">, </span><span class="hl-5">udp</span><span class="hl-1">.</span><span class="hl-5">id</span><span class="hl-1">);</span>
+</code><button type="button">Copy</button></pre>
+
+<p>Deploy the Worker before creating the application. The Worker's own Spectrum hostname cannot be
+dialed from inside the Worker, because outbound TCP to Cloudflare addresses is blocked.
+<code>startTls()</code> is refused on an inbound socket, so a STARTTLS protocol needs a backend that handles
+the upgrade.</p>
+<h3 id="ssh-listeners" class="tsd-anchor-link">SSH Listeners<a href="#ssh-listeners" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>localForward</code> (<code>-L</code>) carries each connection on a port to one target as seen from the SSH server;
+<code>dynamicForward</code> (<code>-D</code>) reads a SOCKS5 <code>CONNECT</code> first and carries the connection to the
+destination it names. Both take an <code>SshSession</code>, or a function returning one, so a Durable Object
+can keep one authenticated session open and share it across connections. The SSH server must allow
+TCP forwarding. <code>dynamicForward</code> takes the same control as <code>socks5Server</code>: <code>authenticate</code>, <code>allow</code>
+or <code>open: true</code>. It throws at construction without one, so a <code>-D</code> listener on a public port cannot
+be an open proxy by accident. <code>allow</code> runs before any channel opens, and a refusal is answered with
+&quot;connection not allowed by ruleset&quot;. The stock-client specs drive them with <code>nc</code>, <code>ssh-keyscan</code> and
+<code>curl --socks5</code>.</p>
+<p><code>session.forwardIn(bindAddress, bindPort, handler)</code> is <code>-R</code>: it sends <code>tcpip-forward</code>, and each
+connection the server takes arrives as a <code>forwarded-tcpip</code> channel that <code>handler</code> owns. Keep the
+session in a Durable Object. A stateless Worker drops its outbound connection when the request ends,
+and the server then closes the listener (seen against OpenSSH: the request is acknowledged, the
+port refuses connections once the request returns). A stock OpenSSH client binds the same fixture
+port, so a refusal from the fixture is its <code>sshd_config</code>: the linuxserver image reads
+<code>/config/sshd/sshd_config</code>, which sets <code>AllowTcpForwarding no</code>. Dropbear 2026.95 acknowledges
+<code>tcpip-forward</code> and never binds, so the <code>-R</code> specs use OpenSSH.</p>
+<h3 id="ftp-active-mode" class="tsd-anchor-link">FTP Active Mode<a href="#ftp-active-mode" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Keep an <code>FtpActivePort</code> in the Durable Object that runs the FTP session, add an <code>accept</code> method
+that calls <code>port.accept(socket, flow)</code>, and register <code>handOff</code> for the declared port. Pass the port
+as <code>active</code> when opening the session. The session announces the Spectrum address and port with
+<code>PORT</code> (<code>EPRT</code> for IPv6), and the server dials back for each transfer. The object serves the
+<code>connect()</code> hand-off and the session in one I/O context, which is what the runtime requires: a data
+socket created in a <code>connect()</code> request fails with <code>Cannot perform I/O on behalf of a different request</code> when a <code>fetch()</code> request uses it, and edgeport raises <code>FtpActiveContextError</code> instead.
+Set <code>allowFrom</code> so only the FTP server's address is accepted.</p>
+<h3 id="protocol-servers" class="tsd-anchor-link">Protocol Servers<a href="#protocol-servers" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>edgeport/syslog</code>, <code>edgeport/ntp</code>, <code>edgeport/stun</code>, <code>edgeport/dns</code>, <code>edgeport/ftp</code> and
+<code>edgeport/inbound</code> each export a handler for one inbound port. They run in the <code>connect()</code>
+invocation itself, so a stateless Worker serves them with no Durable Object. Three rules apply to
+every one.</p>
+<p><strong>One application per port and transport.</strong> A Worker origin takes one port per Spectrum application
+and no range. DNS on port 53 over both transports is two applications (<code>protocol: 'udp'</code> and
+<code>protocol: 'tcp'</code>), each pointing at the same Worker. A client that retries a truncated UDP answer
+over TCP uses the same port number, so declare both. The zone used to test these servers refused a
+second UDP application (error 11034), so confirm your zone's application count before you plan on
+several ports.</p>
+<p><strong>UDP replies stay at 1,200 bytes.</strong> <code>udpResponder</code> throws <code>UdpPayloadTooLargeError</code> for a larger
+reply and that ends the flow, so a server that can build a long answer has to cut it first. The DNS
+server does this itself: when the answer does not fit the UDP ceiling (1,200 bytes, lowered to the
+client's EDNS size, or 512 without EDNS) it sends the question with the truncated bit set and no
+records, and the client asks again over TCP.</p>
+<p><strong>The client address is <code>flow.remoteAddress</code>.</strong> Spectrum gives a Worker origin the original
+client's IP and source port on the socket and sends no PROXY header. STUN, per-peer limits and the
+FTP bounce check read it. A platform that reports none leaves the empty string: STUN answers 500,
+the FTP server refuses <code>PORT</code>, and limits share one budget for the unknown peer.</p>
+<h4 id="limits-and-exposure" class="tsd-anchor-link">Limits and Exposure<a href="#limits-and-exposure" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4>
+<p>A public port is open to the internet. Give each server a <code>limiter</code> (a <code>PeerLimiter</code>, ideally held in
+a Durable Object when more than one isolate serves the port). <code>socks5Server</code> and <code>dynamicForward</code>
+throw at construction unless one of <code>authenticate</code>, <code>allow</code> or <code>open: true</code> is set, since a handler
+with none of them proxies anything for anyone. A public SOCKS port should set <code>authenticate</code> or
+<code>allow</code>; <code>open: true</code> is the explicit opt-in for an open proxy. The FTP server refuses a data address that is not the control client's, and any port under
+1024, unless <code>allowThirdPartyData</code> is set; that setting turns the server into a bounce relay, so
+leave it off unless the clients sit behind a gateway on another address.</p>
+<h4 id="ftp-storage" class="tsd-anchor-link">FTP Storage<a href="#ftp-storage" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4>
+<p><code>ftpServer</code> takes an <code>FtpFileSystem</code> (stat, list, read, write, delete, mkdir, rmdir, rename). The
+server resolves every path to an absolute normalized form before the call, so an implementation
+never sees <code>..</code>. An error from any method is answered as <code>550</code> without its message. <code>filesystem</code>
+can be a function of the login, which is how one server gives each user a separate root. Back it
+with R2 or object storage; <code>memoryFileSystem</code> forgets everything when the isolate does.</p>
+<p>Data moves by <code>PORT</code> or <code>EPRT</code>: the server dials the client, so a client behind a NAT or a firewall
+that blocks inbound connections cannot transfer files. <code>AUTH TLS</code> is refused with <code>534</code>, since a
+Worker cannot terminate TLS. Put the service behind a Spectrum edge TLS setting on an Enterprise
+zone if you need FTPS.</p>
+<h4 id="syslog-delivery" class="tsd-anchor-link">Syslog Delivery<a href="#syslog-delivery" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4>
+<p><code>onMessage</code> runs once per message in arrival order, and a throw ends the TCP connection or the UDP
+flow. To keep a slow sink from stalling the stream, write to a queue or a Durable Object method and
+return. Over TCP a frame past <code>maxMessageBytes</code> (16 KiB by default) closes the connection.</p>
+<h3 id="ssh-and-sftp-server" class="tsd-anchor-link">SSH and SFTP Server<a href="#ssh-and-sftp-server" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>sshServer</code> is a handler for one inbound TCP port. It reads the client's identification, negotiates
+curve25519 or nistp256 key exchange, signs the exchange hash with your host key, authenticates the
+user through your callbacks, and then serves <code>session</code> channels. Unlike the protocol servers above,
+give it a Durable Object. The object keeps the socket, the handler's streams and the storage behind
+an SFTP store in one I/O context, which is what a socket needs (the same reason <code>FtpActivePort</code>
+lives in one). Register the port with <code>handOff</code> and call the handler from the object's
+<code>accept(socket, flow)</code>, as in the README. A Worker <code>connect()</code> handler can run it directly for a
+session that never leaves its invocation.</p>
+<p><strong>Host keys.</strong> <code>hostKeys</code> is a list of <code>{ pem, passphrase? }</code> or <code>CryptoKey</code> values, or a function of
+the flow and <code>env</code> that returns one. Read the PEM from a secret binding; the library never reads the
+environment and never stores a key. Run <code>generateHostKey()</code> once outside the Worker, store <code>pem</code> as
+the secret, and publish <code>publicKey</code> or <code>fingerprint</code> so clients can pin it. A key generated at
+request time would differ on each start and every client would warn. The server signs with one key
+per algorithm (the first of each algorithm wins) and offers exactly the algorithms of the keys it
+holds. To rotate without a warning on every client, add a second key of another algorithm (an
+ECDSA key beside the Ed25519 one), let clients learn it, and only then replace the first. Replacing
+a key of the same algorithm shows a changed-host-key warning to every client that pinned the old
+one. Error messages from a key that fails to load never carry key bytes.</p>
+<p><strong>Logins.</strong> Give <code>authenticatePassword</code>, <code>authenticatePublicKey</code>, or both. A callback returns <code>true</code>
+to accept; a throw counts as a refusal. Every failure gets the same reply, so the server does not
+tell a client whether a user exists. A password callback should compare in constant time against a
+stored hash. A public-key callback decides whether this user may use this key (compare
+<code>key.fingerprint</code> or <code>key.blob</code> with an <code>authorized_keys</code> value); edgeport checks the signature
+itself, rejects <code>ssh-rsa</code> with SHA-1, and rejects RSA keys under 2048 bits. OpenSSH 9.6 signed an
+RSA login with SHA-1 until the server sent <code>server-sig-algs</code>, so edgeport sends it to any client
+that offers <code>ext-info-c</code>. <code>maxAuthTries</code> (6), <code>authTimeoutMs</code> (30 s for the handshake and login
+together) and a <code>limiter</code> bound what an anonymous client can cost. <code>onAuth</code> reports each attempt
+with the user, the method, the verdict, the client address and a key fingerprint; it never carries
+a password or a key blob.</p>
+<p><strong>Sessions.</strong> <code>exec</code>, <code>shell</code> and <code>subsystems</code> take handlers. Each gets <code>stdin</code>, <code>write</code> (stdout),
+<code>writeError</code> (stderr), the <code>pty</code> the client asked for, <code>onResize</code>, the environment names listed in
+<code>acceptEnv</code>, and a <code>signal</code> that aborts when the channel closes. A returned number is the exit
+status. A throw ends the channel with status 1 and sends the client nothing about the error. Read
+<code>stdin</code>, or cancel it, because unread input holds the client's send window shut. A request with no
+handler is refused, and so is a second <code>exec</code> on one channel. <code>maxChannels</code> (10) caps open channels,
+and a keepalive request every 30 seconds closes a connection after three silent intervals.</p>
+<p>The transport uses strict key exchange (<code>kex-strict-s-v00@openssh.com</code>) with any client that offers
+it, which resets the packet counters at each key change and rejects extra packets during the
+exchange. That closes the Terrapin prefix-truncation attack for those clients. The edgeport SSH
+client offers it too, so a client and server built on edgeport negotiate it with each other.
+<code>rekeyThresholdBytes</code> sets how much traffic passes before the server starts a key re-exchange of
+its own (1 GiB by default, 0 for never); the client can start one at any time.</p>
+<p><strong>SFTP.</strong> <code>sftpSubsystem(fs)</code> serves version 3 from an <code>SftpFileSystem</code> (stat, list, offset reads
+and writes, truncate, delete, mkdir, rmdir, rename, and an optional <code>setAttributes</code>). Every path
+reaches the store absolute and normalized, so it never sees <code>..</code>. A store throws
+<code>SftpStatusError</code> to pick the status, and any other error becomes <code>FAILURE</code> with fixed text, never
+the error's message. <code>readOnly</code> answers <code>PERMISSION_DENIED</code> to every change. Pass a function in
+place of the store to give each login its own root. OpenSSH 9 <code>scp</code> uses SFTP, so <code>scp -s</code> works;
+legacy <code>scp -O</code> runs <code>scp -t</code> through your <code>exec</code> handler and gets nothing unless you write one.
+Requests run one at a time in arrival order, a packet over 256 KiB ends the session, and a
+session holds at most 64 open handles.</p>
+<p><strong>What was run.</strong> Against OpenSSH 9.6 on loopback through <code>wrangler dev</code> (<code>test/stock/ssh-server.spec.ts</code>):
+<code>ssh-keyscan</code>, a password login with an <code>SSH_ASKPASS</code> helper, Ed25519, ECDSA and RSA key logins, a
+refused key, exit status and stderr, a 3 MiB reply under flow control, a client rekey every 64 KiB,
+a server rekey every 64 KiB, strict key exchange under <code>chacha20-poly1305@openssh.com</code> and
+<code>aes256-ctr</code> as <code>ssh -vvv</code> reports it, a pty shell, <code>sftp</code> in batch mode and <code>scp -s</code> of a 1 MiB file both ways. A subset ran against a
+deployed Worker through a Spectrum TCP application: <code>ssh-keyscan</code> (twice, with the same key), a key
+login with an exec, <code>sftp get</code>, <code>scp -s</code> of 1 MiB both ways and a refused key. The client address
+the handler saw was the real one.</p>
+<h3 id="local-testing" class="tsd-anchor-link">Local Testing<a href="#local-testing" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>wrangler dev</code> takes <code>connect</code> triggers, so the router, hand-off, proxy and UDP bridge run on a
+laptop with no Spectrum application:</p>
+<pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">	</span><span class="hl-12">&quot;compatibility_date&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;2026-12-16&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">	</span><span class="hl-12">&quot;connect&quot;</span><span class="hl-1">: [</span><br/><span class="hl-1">		{ </span><span class="hl-12">&quot;protocol&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;tcp&quot;</span><span class="hl-1">, </span><span class="hl-12">&quot;port&quot;</span><span class="hl-1">: </span><span class="hl-10">8788</span><span class="hl-1"> },</span><br/><span class="hl-1">		{ </span><span class="hl-12">&quot;protocol&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;udp&quot;</span><span class="hl-1">, </span><span class="hl-12">&quot;port&quot;</span><span class="hl-1">: </span><span class="hl-10">9000</span><span class="hl-1">, </span><span class="hl-12">&quot;idle_timeout_ms&quot;</span><span class="hl-1">: </span><span class="hl-10">30000</span><span class="hl-1"> }</span><br/><span class="hl-1">	]</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p><code>nc localhost 8788</code> opens a TCP connection and <code>nc -u -w 1 localhost 9000</code> sends a datagram.
+<code>idle_timeout_ms</code> and <code>max_pending_bytes</code> on a UDP trigger simulate the flow timeout and burst
+drops. The repository's <code>test/inbound/</code> folder holds a worker that serves every
+piece on loopback ports, started by the integration run's global setup. Connect triggers bind
+loopback only (<code>wrangler dev --ip</code> does not move them), so a server in a container reaches one
+through a relay on the container network's gateway; the stock suite starts that relay itself.</p>
+<p>The servers run against stock clients in <code>test/stock/servers.spec.ts</code>: <code>logger</code>, busybox <code>ntpd</code>,
+<code>turnutils_stunclient</code>, <code>curl --socks5</code>, <code>dig</code> over UDP and TCP, and <code>curl -P -</code> for FTP. The
+clients that are not on every machine come from the <code>tools</code> image (<code>docker/tools</code>, built by
+<code>bun run test:stock</code>) and run on the host network, which reaches the loopback triggers on Linux.
+<code>sntp</code> and <code>ntpdig</code> take no port, so NTP is checked with <code>ntpd -p host:port</code>.</p>
 <h2 id="reading-ssh-channel-output" class="tsd-anchor-link">Reading SSH Channel Output<a href="#reading-ssh-channel-output" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p>Every SSH channel (<code>shell</code>, <code>execStream</code>, <code>subsystem</code>, <code>forwardOut</code>) applies SSH flow control
 (RFC 4254 section 5.2) to its output: the server may only send as much as the client has
@@ -855,7 +1076,8 @@ captured log back on <code>:5515</code>, so tests can assert exactly what was lo
 <li><strong>Plaintext transports:</strong> GreenMail's plaintext mail ports are used with <code>tls: 'off'</code>
 (workerd rejects GreenMail's self-signed cert on the implicit-TLS ports).</li>
 <li><strong>Port forwarding:</strong> SSH <code>forwardOut</code> (direct-tcpip) is verified against Dropbear, which
-permits TCP forwarding (<code>linuxserver/openssh</code> disables it by default).</li>
+permits TCP forwarding. <code>linuxserver/openssh</code> disables it by default; the fixture's init script
+turns it on in <code>/config/sshd/sshd_config</code> for the <code>-R</code> specs.</li>
 <li><strong>JetStream:</strong> the NATS server runs with <code>-js</code> enabled for the recovery recipe.</li>
 <li><strong>SMPP:</strong> the <code>ukarim/smscsim</code> SMSC simulator accepts any bind, returns a <code>message_id</code> on
 <code>submit_sm</code>, and emits a delivery-receipt <code>deliver_sm</code> (<code>stat:DELIVRD</code>) a couple of seconds
@@ -984,10 +1206,28 @@ signaling + pager-mode MESSAGE path.</li>
 <li>
 <ul>
 <li><a href="#prerequisites-21"><span>Prerequisites</span></a></li></ul></li>
+<li><a href="#inbound-services-behind-spectrum"><span>Inbound <wbr/>Services <wbr/>Behind <wbr/>Spectrum</span></a></li>
+<li>
+<ul>
+<li><a href="#prerequisites-22"><span>Prerequisites</span></a></li>
+<li><a href="#how-a-connection-reaches-your-code"><span>How a <wbr/>Connection <wbr/>Reaches <wbr/>Your <wbr/>Code</span></a></li>
+<li><a href="#durable-object-hand-off"><span>Durable <wbr/>Object <wbr/>Hand-<wbr/>Off</span></a></li>
+<li><a href="#udp-flow-semantics"><span>UDP <wbr/>Flow <wbr/>Semantics</span></a></li>
+<li><a href="#spectrum-setup-through-the-helper"><span>Spectrum <wbr/>Setup <wbr/>Through the <wbr/>Helper</span></a></li>
+<li><a href="#ssh-listeners"><span>SSH <wbr/>Listeners</span></a></li>
+<li><a href="#ftp-active-mode"><span>FTP <wbr/>Active <wbr/>Mode</span></a></li>
+<li><a href="#protocol-servers"><span>Protocol <wbr/>Servers</span></a></li>
+<li>
+<ul>
+<li><a href="#limits-and-exposure"><span>Limits and <wbr/>Exposure</span></a></li>
+<li><a href="#ftp-storage"><span>FTP <wbr/>Storage</span></a></li>
+<li><a href="#syslog-delivery"><span>Syslog <wbr/>Delivery</span></a></li></ul></li>
+<li><a href="#ssh-and-sftp-server"><span>SSH and <wbr/>SFTP <wbr/>Server</span></a></li>
+<li><a href="#local-testing"><span>Local <wbr/>Testing</span></a></li></ul></li>
 <li><a href="#reading-ssh-channel-output"><span>Reading <wbr/>SSH <wbr/>Channel <wbr/>Output</span></a></li>
 <li><a href="#notes-on-test-infrastructure"><span>Notes on <wbr/>Test <wbr/>Infrastructure</span></a></li></ul></div></details></div>
 <div class="site-menu">
-<nav class="tsd-navigation"><a href="../modules.html">edgeport - v1.1.1</a>
+<nav class="tsd-navigation"><a href="../modules.html">edgeport - v1.2.0</a>
 <ul class="tsd-small-nested-navigation" id="tsd-nav-container">
 <li>Loading...</li></ul></nav></div></div></div><footer>
 <p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
