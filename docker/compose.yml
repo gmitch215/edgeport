@@ -30,7 +30,7 @@ services:
       - '127.0.0.1:2223:2223'
 
   greenmail:
-    image: greenmail/standalone:2.1.18@sha256:11ba29c211422f2fcceeec22b963fa7cec888a6737a754bfefaf45ea5098a73a
+    image: greenmail/standalone:2.1.19@sha256:9828726bf37261e8db743800b618ec3838717ba449ed8fcea19f4f4edd47e1c1
     environment:
       GREENMAIL_OPTS: '-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=tester:testpass@localhost -Dgreenmail.verbose'
     ports:
@@ -171,7 +171,7 @@ services:
       - '127.0.0.1:5354:53/udp'
 
   xmpp:
-    image: ghcr.io/processone/ejabberd:26.09@sha256:ec5cf7bc85627fd9bde47309a34600d6c16895e9808807ec9ff57426f2508115
+    image: ghcr.io/processone/ejabberd:26.12@sha256:b7186d22578f7fd0590995ffcf79a29cd543eb346c37d5fa6513c0d4edd3a170
     # ejabberd's BEAM VM can crash-exit (code 1) during the full-stack startup crunch; let docker
     # restart it so a transient boot flake self-recovers instead of failing `up --wait` (CI #130)
     restart: on-failure
