@@ -47,7 +47,7 @@ services:
     environment:
       PORT: '8081'
     ports:
-      - '127.0.0.1:8081:8081'
+      - '127.0.0.1:8082:8081'
 
   nats:
     image: nats:2.15.4@sha256:5313d3d0be7ab25e31874bb0ea949905b6be3af1de1ea13cd27dc528507a8a85
@@ -89,6 +89,26 @@ services:
     ports:
       - '127.0.0.1:389:389'
       - '127.0.0.1:636:636'
+
+  openldap-tls:
+    image: osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28
+    environment:
+      LDAP_ORGANISATION: 'edgeport'
+      LDAP_DOMAIN: 'example.org'
+      LDAP_ADMIN_PASSWORD: 'admin'
+      LDAP_TLS_VERIFY_CLIENT: 'never'
+    volumes:
+      - ./ldap-tls/certs/ca.crt:/container/service/slapd/assets/certs/ca.crt
+      - ./ldap-tls/certs/ldap.crt:/container/service/slapd/assets/certs/ldap.crt
+      - ./ldap-tls/certs/ldap.key:/container/service/slapd/assets/certs/ldap.key
+    healthcheck:
+      test: ['CMD-SHELL', 'ldapsearch -x -H ldap://127.0.0.1 -b "" -s base >/dev/null 2>&1']
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    ports:
+      - '127.0.0.1:1389:389'
+      - '127.0.0.1:1636:636'
 
   ldap-seed:
     image: alpine:3.25.1@sha256:d9cf96350ec9866cddd85dd2e5aabdde338cd3171de5cac73f2d3f02f3eb21e6

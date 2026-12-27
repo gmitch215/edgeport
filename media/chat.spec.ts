@@ -21,7 +21,7 @@ const ldapAdmin = {
 };
 const natsBase = { hostname: '127.0.0.1', port: 4222, username: 'tester', password: 'testpass' };
 const mqttBase = { hostname: '127.0.0.1', port: 1883 };
-const WS_ECHO = 'ws://127.0.0.1:8081/.ws';
+const WS_ECHO = 'ws://127.0.0.1:8082/.ws';
 
 // derives a deterministic session token from a login id (the app would sign this; here it is plain)
 function deriveToken(loginId: string): string {

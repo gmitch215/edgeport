@@ -16,11 +16,11 @@
 //     connect FAILS CLOSED with a ConnectionError ("failed to open 127.0.0.1:636") - the TLS
 //     handshake fails before any LDAP bind is sent. this is the correct security behavior, so
 //     the tests assert the fail-closed gate.
-//  2. workerd cannot be made to trust a private CA. startTls/implicit-TLS exposes only
-//     `expectedServerHostname`, not a CA/cert override, so a trusted-CA happy-path LDAPS bind
-//     and an on-wire packet capture of the (never-sent) cleartext password are NOT possible
-//     locally. where a happy path would normally be exercised, the production note is given in
-//     comments and the local leg uses plain LDAP 389 (the only one that can complete here).
+//  2. local workerd trusts a private CA only when NODE_EXTRA_CA_CERTS names it. startTls and
+//     implicit TLS expose no CA override, so the CA has to come from the environment. measured
+//     on a paisley rig with an OpenLDAP test CA: StartTLS and LDAPS binds pass with the variable
+//     set and fail with UnknownIssuer without it. this compose server keeps its own certificate,
+//     so the LDAPS leg here stays the fail-closed gate. deployed trust is not tested.
 // =====================================================================================
 import { describe, expect, it } from 'vitest';
 import { AuthError, ConnectionError } from '../../../src/core/errors';
