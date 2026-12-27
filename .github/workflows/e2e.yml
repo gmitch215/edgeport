@@ -22,7 +22,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/docker-images
-          key: docker-${{ runner.os }}-${{ hashFiles('docker/**') }}
+          key: docker-${{ runner.os }}-${{ hashFiles('docker/**', '!docker/ldap-tls/certs/**') }}
       - name: Load or Pull Docker Images
         run: |
           if [ -f /tmp/docker-images/images.tar ]; then
