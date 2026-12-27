@@ -21,11 +21,14 @@ import {
 
 export {
 	encodeFilter,
+	LdapResultError,
 	parseFilter,
 	type Filter,
+	type LdapChange,
 	type LdapConnectOptions,
 	type LdapEntry,
 	type LdapSession,
+	type ModifyDNOptions,
 	type SearchOptions,
 	type SearchScope
 } from '../ldap/index.js';

@@ -41,6 +41,15 @@ const OP_SEARCH_RESULT_ENTRY = 4;
 const OP_SEARCH_RESULT_DONE = 5;
 const OP_EXTENDED_REQUEST = 23;
 const OP_EXTENDED_RESPONSE = 24;
+const OP_MODIFY_REQUEST = 6;
+const OP_MODIFY_RESPONSE = 7;
+const OP_ADD_REQUEST = 8;
+const OP_ADD_RESPONSE = 9;
+const OP_DEL_REQUEST = 10;
+const OP_DEL_RESPONSE = 11;
+const OP_MODDN_REQUEST = 12;
+const OP_MODDN_RESPONSE = 13;
+const MOD_OP: Record<LdapChange['op'], number> = { add: 0, delete: 1, replace: 2 };
 // simple-auth credential is context [0] primitive within BindRequest
 const AUTH_SIMPLE = 0;
 // ExtendedRequest requestName is context [0] primitive
@@ -96,9 +105,12 @@ export interface LdapConnectOptions {
 	 */
 	tls?: 'off' | 'implicit' | 'starttls';
 	/**
-	 * Hostname the server's TLS certificate must match (server-identity verification). Applies
-	 * to the StartTLS upgrade; defaults to {@link LdapConnectOptions.hostname}. For implicit
-	 * LDAPS the runtime validates the certificate against the connection hostname directly.
+	 * Hostname to validate the server certificate against, passed to the StartTLS upgrade only when
+	 * set. Cloudflare's TCP sockets reject `expectedServerHostname` when deployed, so the default
+	 * (validate against the connection hostname) is the only deployed behaviour. Implicit LDAPS
+	 * ignores this option.
+	 *
+	 * @since 1.2.1
 	 */
 	expectedServerHostname?: string;
 	/** Bind DN; when provided, {@link connect} binds before returning. */
@@ -107,6 +119,59 @@ export interface LdapConnectOptions {
 	password?: string;
 	/** Per-operation read deadline in milliseconds. */
 	timeoutMs?: number;
+}
+
+/**
+ * A non-success LDAPResult that is not an authentication failure (RFC 4511 4.1.9).
+ *
+ * `code` is the resultCode; `matchedDN` and `diagnostic` are the server's text. An invalid
+ * credential is an {@link AuthError} instead, so a caller needs no code check to tell a bad
+ * password from a refused write.
+ *
+ * @since 1.2.1
+ */
+export class LdapResultError extends ProtocolError {
+	/** The LDAP resultCode (RFC 4511 Appendix A). */
+	readonly code: number;
+	/** The matchedDN the server returned, empty when none. */
+	readonly matchedDN: string;
+	/** The server's diagnosticMessage, empty when none. */
+	readonly diagnostic: string;
+
+	constructor(what: string, code: number, matchedDN: string, diagnostic: string) {
+		super(`${what} failed (code ${code}): ${diagnostic || matchedDN || 'no diagnostic'}`, {
+			protocol: PROTO
+		});
+		this.code = code;
+		this.matchedDN = matchedDN;
+		this.diagnostic = diagnostic;
+	}
+}
+
+/**
+ * One change in {@link LdapSession.modify}.
+ *
+ * - `add`: adds `values` to the attribute, creating it when absent.
+ * - `delete`: removes `values`; an empty `values` removes the whole attribute.
+ * - `replace`: sets the attribute to exactly `values`; an empty `values` removes it.
+ *
+ * @since 1.2.1
+ */
+export interface LdapChange {
+	/** What to do with the attribute. */
+	op: 'add' | 'delete' | 'replace';
+	/** The attribute description. */
+	attribute: string;
+	/** The values to add, remove or set. */
+	values: string[];
+}
+
+/** Options for {@link LdapSession.modifyDN}. */
+export interface ModifyDNOptions {
+	/** Whether the old RDN's attribute values are removed from the entry; defaults to `true`. */
+	deleteOldRdn?: boolean;
+	/** The DN of the new parent, when the entry moves; omitted keeps the parent. */
+	newSuperior?: string;
 }
 
 /** Options for {@link LdapSession.search} and the one-shot {@link search}. */
@@ -167,6 +232,38 @@ export interface LdapSession extends AsyncDisposable {
 	 * @throws {ProtocolError} If the server returns a non-success result in `SearchResultDone`.
 	 */
 	findOne(opts: SearchOptions): Promise<LdapEntry | null>;
+	/**
+	 * Adds an entry (AddRequest). `attributes` maps each attribute description to its values.
+	 *
+	 * @param dn - The DN of the entry to create.
+	 * @param attributes - The attributes and values the entry starts with.
+	 * @throws {LdapResultError} If the server refuses the add (for example result code 68, entryAlreadyExists).
+	 */
+	add(dn: string, attributes: Record<string, string[]>): Promise<void>;
+	/**
+	 * Modifies an entry (ModifyRequest). The changes apply in order and the server applies all or none.
+	 *
+	 * @param dn - The DN of the entry to modify.
+	 * @param changes - The changes to apply.
+	 * @throws {LdapResultError} If the server refuses the modification (for example result code 50, insufficientAccessRights).
+	 */
+	modify(dn: string, changes: LdapChange[]): Promise<void>;
+	/**
+	 * Deletes a leaf entry (DelRequest).
+	 *
+	 * @param dn - The DN of the entry to delete.
+	 * @throws {LdapResultError} If the server refuses the delete (for example result code 32, noSuchObject).
+	 */
+	delete(dn: string): Promise<void>;
+	/**
+	 * Renames or moves an entry (ModifyDNRequest).
+	 *
+	 * @param dn - The DN of the entry to rename.
+	 * @param newRdn - The new relative DN.
+	 * @param opts - Whether to drop the old RDN values and the new parent, when moving.
+	 * @throws {LdapResultError} If the server refuses the rename.
+	 */
+	modifyDN(dn: string, newRdn: string, opts?: ModifyDNOptions): Promise<void>;
 	/** Sends an unbind request and closes the connection. */
 	close(): Promise<void>;
 }
@@ -361,7 +458,9 @@ async function runStartTls(socket: CoreSocket, opts: LdapConnectOptions): Promis
 			protocol: PROTO
 		});
 	}
-	return socket.startTls({ expectedServerHostname: opts.expectedServerHostname ?? opts.hostname });
+	// the platform rejects expectedServerHostname and custom CAs when deployed, so pass it only on request
+	if (opts.expectedServerHostname === undefined) return socket.startTls();
+	return socket.startTls({ expectedServerHostname: opts.expectedServerHostname });
 }
 
 /**
@@ -433,11 +532,88 @@ class LdapSessionImpl implements LdapSession {
 		if (code === RESULT_SUCCESS) return;
 		const matched = resp.octetStringText();
 		const diag = resp.octetStringText();
-		const message = diag || matched || `result code ${code}`;
 		if (code === RESULT_INVALID_CREDENTIALS) {
-			throw new AuthError(`bind rejected: ${message}`, { protocol: PROTO });
+			throw new AuthError(`bind rejected: ${diag || matched || `result code ${code}`}`, {
+				protocol: PROTO
+			});
 		}
-		throw new ProtocolError(`bind failed (code ${code}): ${message}`, { protocol: PROTO });
+		throw new LdapResultError('bind', code, matched, diag);
+	}
+
+	async add(dn: string, attributes: Record<string, string[]>): Promise<void> {
+		// AddRequest [APPLICATION 8] { entry LDAPDN, attributes AttributeList }
+		const attrs = Object.entries(attributes).map(([type, values]) =>
+			writer.sequence([
+				writer.octetString(type),
+				writer.set(values.map((v) => writer.octetString(v)))
+			])
+		);
+		const body = concat([writer.octetString(dn), writer.sequence(attrs)]);
+		await this.#request(OP_ADD_REQUEST, true, body, OP_ADD_RESPONSE, 'add');
+	}
+
+	async modify(dn: string, changes: LdapChange[]): Promise<void> {
+		// ModifyRequest [APPLICATION 6] { object, changes SEQUENCE OF { operation, modification } }
+		const encoded = changes.map((c) =>
+			writer.sequence([
+				writer.enumerated(MOD_OP[c.op]),
+				writer.sequence([
+					writer.octetString(c.attribute),
+					writer.set(c.values.map((v) => writer.octetString(v)))
+				])
+			])
+		);
+		const body = concat([writer.octetString(dn), writer.sequence(encoded)]);
+		await this.#request(OP_MODIFY_REQUEST, true, body, OP_MODIFY_RESPONSE, 'modify');
+	}
+
+	async delete(dn: string): Promise<void> {
+		// DelRequest [APPLICATION 10] is an LDAPDN carried as a primitive, so no SEQUENCE wraps it
+		await this.#request(
+			OP_DEL_REQUEST,
+			false,
+			new TextEncoder().encode(dn),
+			OP_DEL_RESPONSE,
+			'delete'
+		);
+	}
+
+	async modifyDN(dn: string, newRdn: string, opts: ModifyDNOptions = {}): Promise<void> {
+		// ModifyDNRequest [APPLICATION 12] { entry, newrdn, deleteoldrdn, newSuperior [0] OPTIONAL }
+		const parts = [
+			writer.octetString(dn),
+			writer.octetString(newRdn),
+			writer.boolean(opts.deleteOldRdn ?? true)
+		];
+		if (opts.newSuperior !== undefined) {
+			parts.push(writer.tagged(contextTag(0, false), new TextEncoder().encode(opts.newSuperior)));
+		}
+		await this.#request(OP_MODDN_REQUEST, true, concat(parts), OP_MODDN_RESPONSE, 'modifyDN');
+	}
+
+	// sends one request and reads its LDAPResult; a non-success code throws LdapResultError
+	async #request(
+		op: number,
+		constructed: boolean,
+		body: Uint8Array,
+		expectOp: number,
+		what: string
+	): Promise<void> {
+		const id = this.#nextId++;
+		await this.#writer.write(
+			writer.sequence([writer.integer(id), writer.tagged(applicationTag(op, constructed), body)])
+		);
+		const { op: got, body: resp } = await readMessage(this.#reader, id, this.#timeoutMs);
+		if (got !== expectOp) {
+			throw new ProtocolError(`${what}: expected op ${expectOp}, got op ${got}`, {
+				protocol: PROTO
+			});
+		}
+		const code = resp.enumerated();
+		if (code === RESULT_SUCCESS) return;
+		const matched = resp.octetStringText();
+		const diag = resp.octetStringText();
+		throw new LdapResultError(what, code, matched, diag);
 	}
 
 	async search(opts: SearchOptions): Promise<LdapEntry[]> {
@@ -468,9 +644,7 @@ class LdapSessionImpl implements LdapSession {
 				if (code === RESULT_SUCCESS || code === RESULT_SIZE_LIMIT_EXCEEDED) return entries;
 				const matched = body.octetStringText();
 				const diag = body.octetStringText();
-				throw new ProtocolError(`search failed (code ${code}): ${diag || matched}`, {
-					protocol: PROTO
-				});
+				throw new LdapResultError('search', code, matched, diag);
 			}
 			// SearchResultReference (op 19) and anything else are skipped
 		}

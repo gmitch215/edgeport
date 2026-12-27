@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuthError } from '../../src/core/errors';
 import {
+	LdapResultError,
 	_sessionOverSocket,
 	and,
 	approx,
@@ -14,7 +15,8 @@ import {
 	not,
 	or,
 	present,
-	substring
+	substring,
+	type LdapSession
 } from '../../src/ldap';
 import {
 	BerReader,
@@ -505,6 +507,139 @@ describe('escapeDN (RFC 4514 attribute value)', () => {
 
 	it('escapes a real comma-bearing CN component', () => {
 		expect(escapeDN('Doe, John')).toBe('Doe\\, John');
+	});
+});
+
+describe('write operations', () => {
+	const OP_ADD = 8;
+	const OP_ADD_RESPONSE = 9;
+	const OP_MODIFY = 6;
+	const OP_MODIFY_RESPONSE = 7;
+	const OP_DEL_RESPONSE = 11;
+	const OP_MODDN = 12;
+	const OP_MODDN_RESPONSE = 13;
+
+	// one client call against a server that answers with one LDAPResult; returns the request and the error
+	async function exchange(
+		call: (s: LdapSession) => Promise<unknown>,
+		replyOp: number,
+		code: number,
+		diag = ''
+	) {
+		const { socket, server } = mockConnection();
+		const session = await _sessionOverSocket(socket, { hostname: 'ldap.test' });
+		const outcome = call(session).then(
+			() => null,
+			(e: unknown) => e
+		);
+		const bytes = await readMessage(server);
+		await server.write(ldapResult(1, replyOp, code, diag));
+		return { request: new BerReader(bytes).sequence(), error: await outcome };
+	}
+
+	it('add sends an AddRequest and resolves on success', async () => {
+		const { request, error } = await exchange(
+			(s) => s.add('uid=a,dc=x', { cn: ['A'], objectClass: ['person'] }),
+			OP_ADD_RESPONSE,
+			0
+		);
+		expect(error).toBeNull();
+		expect(request.integer()).toBe(1);
+		const op = request.readElement();
+		expect(op.tag).toBe(applicationTag(OP_ADD, true));
+		expect(dec(op.reader.octetString())).toBe('uid=a,dc=x');
+		const first = op.reader.sequence().readElement().reader;
+		expect(dec(first.octetString())).toBe('cn');
+	});
+
+	it('add surfaces entryAlreadyExists (68) as an LdapResultError with the code', async () => {
+		const { error } = await exchange((s) => s.add('uid=a,dc=x', {}), OP_ADD_RESPONSE, 68, 'exists');
+		expect(error).toBeInstanceOf(LdapResultError);
+		expect((error as LdapResultError).code).toBe(68);
+		expect((error as LdapResultError).diagnostic).toBe('exists');
+	});
+
+	it('modify encodes each change as operation then modification', async () => {
+		const { request, error } = await exchange(
+			(s) =>
+				s.modify('uid=a,dc=x', [
+					{ op: 'replace', attribute: 'mail', values: ['a@x'] },
+					{ op: 'delete', attribute: 'description', values: [] }
+				]),
+			OP_MODIFY_RESPONSE,
+			0
+		);
+		expect(error).toBeNull();
+		expect(request.integer()).toBe(1);
+		const op = request.readElement();
+		expect(op.tag).toBe(applicationTag(OP_MODIFY, true));
+		expect(dec(op.reader.octetString())).toBe('uid=a,dc=x');
+		const changes = op.reader.sequence();
+		const first = changes.readElement().reader;
+		expect(first.enumerated()).toBe(2);
+		expect(dec(first.sequence().readElement().content)).toBe('mail');
+	});
+
+	it('modify surfaces insufficientAccessRights (50)', async () => {
+		const { error } = await exchange(
+			(s) => s.modify('uid=a,dc=x', [{ op: 'add', attribute: 'cn', values: ['B'] }]),
+			OP_MODIFY_RESPONSE,
+			50
+		);
+		expect((error as LdapResultError).code).toBe(50);
+	});
+
+	it('delete sends a primitive DelRequest carrying the DN', async () => {
+		const { request, error } = await exchange((s) => s.delete('uid=a,dc=x'), OP_DEL_RESPONSE, 0);
+		expect(error).toBeNull();
+		expect(request.integer()).toBe(1);
+		const op = request.readElement();
+		expect(op.tag).toBe(applicationTag(10, false));
+		expect(dec(op.content)).toBe('uid=a,dc=x');
+	});
+
+	it('delete surfaces noSuchObject (32)', async () => {
+		const { error } = await exchange((s) => s.delete('uid=gone,dc=x'), OP_DEL_RESPONSE, 32);
+		expect((error as LdapResultError).code).toBe(32);
+	});
+
+	it('modifyDN defaults deleteoldrdn to true and sends newSuperior only when given', async () => {
+		const plain = await exchange((s) => s.modifyDN('uid=a,dc=x', 'uid=b'), OP_MODDN_RESPONSE, 0);
+		expect(plain.request.integer()).toBe(1);
+		const op = plain.request.readElement();
+		expect(op.tag).toBe(applicationTag(OP_MODDN, true));
+		expect(dec(op.reader.octetString())).toBe('uid=a,dc=x');
+		expect(dec(op.reader.octetString())).toBe('uid=b');
+		expect(op.reader.readElement().content).toEqual(new Uint8Array([0xff]));
+		expect(op.reader.hasMore()).toBe(false);
+
+		const moved = await exchange(
+			(s) => s.modifyDN('uid=a,dc=x', 'uid=b', { deleteOldRdn: false, newSuperior: 'ou=y,dc=x' }),
+			OP_MODDN_RESPONSE,
+			0
+		);
+		expect(moved.request.integer()).toBe(1);
+		const movedOp = moved.request.readElement();
+		movedOp.reader.octetString();
+		movedOp.reader.octetString();
+		expect(movedOp.reader.readElement().content).toEqual(new Uint8Array([0]));
+		expect(dec(movedOp.reader.readElement().content)).toBe('ou=y,dc=x');
+	});
+
+	it('a bind refused with a code other than 49 is an LdapResultError, not an AuthError', async () => {
+		const { socket, server } = mockConnection();
+		const client = _sessionOverSocket(socket, {
+			hostname: 'ldap.test',
+			bindDN: 'cn=admin',
+			password: 'x'
+		});
+		const script = (async () => {
+			await readMessage(server);
+			await server.write(ldapResult(1, OP_BIND_RESPONSE, 2, 'protocol error'));
+		})();
+		const [, err] = await Promise.all([script, client.catch((e: unknown) => e)]);
+		expect(err).toBeInstanceOf(LdapResultError);
+		expect((err as LdapResultError).code).toBe(2);
 	});
 });
 
