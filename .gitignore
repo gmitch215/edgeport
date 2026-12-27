@@ -9,3 +9,4 @@ coverage/
 .coverage/
 test-report.junit.xml
 typedoc/
+docker/ldap-tls/certs/

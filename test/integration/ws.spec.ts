@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { connect } from '../../src/ws/index';
 
 it('connects, sends a frame and receives the echo', async () => {
-	const ws = await connect('ws://127.0.0.1:8081/.ws');
+	const ws = await connect('ws://127.0.0.1:8082/.ws');
 	const payload = 'edgeport-ws-' + Math.floor(Date.now()).toString(36);
 	ws.send(payload);
 
@@ -20,7 +20,7 @@ it('connects, sends a frame and receives the echo', async () => {
 
 describe('json helpers', () => {
 	it('sendJson is echoed back and parsed via the text frame json()', async () => {
-		const ws = await connect('ws://127.0.0.1:8081/.ws');
+		const ws = await connect('ws://127.0.0.1:8082/.ws');
 		const tag = 'edgeport-' + Math.floor(Date.now()).toString(36);
 		ws.sendJson({ tag, n: 7 });
 

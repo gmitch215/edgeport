@@ -32,6 +32,8 @@ jobs:
             mkdir -p /tmp/docker-images
             docker compose -f docker/compose.yml config --images | sort -u | xargs docker save -o /tmp/docker-images/images.tar
           fi
+      - name: Generate Private-CA LDAP Certificates
+        run: sh docker/ldap-tls/gen.sh
       - name: Boot Integration Servers
         run: docker compose -f docker/compose.yml up -d --wait
       - name: Tune TCP for High Localhost Connection Churn
@@ -51,6 +53,7 @@ jobs:
         uses: nick-fields/retry@v4
         env:
           INTEGRATION: '1'
+          NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/docker/ldap-tls/certs/ca.crt
         with:
           timeout_minutes: 15
           # retry is a backstop for transient boot/timing hiccups; the FTP server crash that used

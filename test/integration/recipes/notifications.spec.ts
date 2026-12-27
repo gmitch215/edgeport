@@ -30,7 +30,7 @@ import { readSyslog, uniqueId, waitFor } from './_helpers';
 
 const HOST = '127.0.0.1';
 const SYSLOG_PORT = 5514;
-const WS_ECHO = 'ws://127.0.0.1:8081/.ws';
+const WS_ECHO = 'ws://127.0.0.1:8082/.ws';
 
 const natsBase = { hostname: HOST, port: 4222, username: 'tester', password: 'testpass' };
 const mqttBase = { hostname: HOST, port: 1883 };
