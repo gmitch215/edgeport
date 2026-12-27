@@ -105,8 +105,8 @@ Workers-compatible, external.
 ```sh
 bun run typecheck                              # tsc --noEmit
 bun run test                                   # gate: unit + KAT (hermetic, no docker)
-docker compose -f docker/compose.yml up -d --wait
-INTEGRATION=1 bun run test                     # integration under workerd vs real servers
+sh docker/ldap-tls/gen.sh && docker compose -f docker/compose.yml up -d --wait
+NODE_EXTRA_CA_CERTS=$PWD/docker/ldap-tls/certs/ca.crt INTEGRATION=1 bun run test  # integration under workerd vs real servers
 bun run test:stock                             # stock clients (curl, nc, ssh-keyscan) vs the inbound worker
 docker compose -f docker/compose.yml down -v
 bun run build                                  # bundle + emit d.ts to dist/
@@ -163,9 +163,12 @@ seam (the established pattern: `_sessionFromSocket`, `_imapSessionFromSocket`, `
 `_msrpSessionFromSocket`, `_fetchRecentFromSession`) so the logic is drivable over a mock socket.
 
 Docker test creds/ports: SSH/SFTP `tester`/`testpass` on 2222 (OpenSSH) + 2223 (Dropbear);
-mail `tester`/`testpass` (`tester@localhost`) on greenmail 3025/3143/3110; ws-echo 8081;
+mail `tester`/`testpass` (`tester@localhost`) on greenmail 3025/3143/3110; ws-echo 8082;
 NATS `tester`/`testpass` 4222; FTP `tester`/`testpass` 21 (passive 40000-40009); OpenLDAP
-admin `cn=admin,dc=example,dc=org`/`admin` 389; MQTT mosquitto anon 1883; STOMP ActiveMQ
+admin `cn=admin,dc=example,dc=org`/`admin` 389; OpenLDAP with a private-CA certificate
+(`openldap-tls`, StartTLS 1389, LDAPS 1636) needs `sh docker/ldap-tls/gen.sh` before `up` and
+`NODE_EXTRA_CA_CERTS=$PWD/docker/ldap-tls/certs/ca.crt` on the test run, because workerd trusts
+a private CA only through that variable; MQTT mosquitto anon 1883; STOMP ActiveMQ
 `admin`/`admin` 61613; syslog socat sink 5514; SMPP `ukarim/smscsim` (any system_id, no auth)
 2775 + MO-inject HTTP 12775 (emits a `DELIVRD` receipt ~2s after a registered submit); SIP
 Kamailio 5.6 (`docker/sip`, apt-at-runtime on pinned debian) 5060/tcp + MSRP relay 2855, realm

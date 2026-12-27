@@ -67,7 +67,7 @@ the runtime does not provide. edgeport is:
 - **MQTT** v3.1.1 (QoS 0/1/2, keep-alive, wildcards) over raw TCP or WebSocket.
 - **STOMP** 1.2 messaging (send / subscribe / ack) for ActiveMQ, RabbitMQ, and friends.
 - **FTP** (plaintext, passive or active mode): upload, download, list, and directory ops.
-- **LDAP / LDAPS** simple bind + search with RFC 4515 filters (BER codec, StartTLS).
+- **LDAP / LDAPS** simple bind + search with RFC 4515 filters (BER codec, StartTLS); add, modify, delete and modifyDN since 1.2.1.
 - **Syslog** RFC 5424 over TCP/TLS with octet-counting or LF framing.
 - **SMPP** v3.4 client (ESME): bind, `submit_sm`, and inbound `deliver_sm` / delivery receipts.
 - **SIP / RCS** user agent over TCP/TLS: register, `MESSAGE`, `OPTIONS`, presence, and MSRP chat.
@@ -1095,7 +1095,7 @@ for (const u of users) console.log(u.dn, u.attributes.mail);
 
 ### StartTLS
 
-LDAP StartTLS is supported on the standard LDAP port (389):
+LDAP StartTLS is supported on the standard LDAP port (389). Local `workerd` trusts a private CA only when `NODE_EXTRA_CA_CERTS` names it. With that variable set, StartTLS and LDAPS binds against an OpenLDAP test CA pass; without it, both fail with `UnknownIssuer`. Trust in a deployed worker is not tested here.
 
 ```typescript
 import { connect } from 'edgeport/ldap';
@@ -1114,6 +1114,27 @@ const entries = await ldap.search({
 	filter: '(uid=jdoe)',
 	attributes: ['cn', 'mail']
 });
+```
+
+### LDAP Writes
+
+`add`, `modify`, `delete` and `modifyDN` (added in 1.2.1) send the matching RFC 4511 request and read its
+LDAPResult. A refusal throws `LdapResultError`, which carries the numeric `code`; a rejected bind stays an
+`AuthError`.
+
+```typescript
+import { connect, LdapResultError } from 'edgeport/ldap';
+
+await using ldap = await connect({ hostname: 'ldap.example.com', bindDN: svcDn, password: svcPw });
+await ldap.add('uid=jdoe,ou=people,dc=example,dc=org', {
+	cn: ['Jane Doe'],
+	objectClass: ['person']
+});
+await ldap.modify('uid=jdoe,ou=people,dc=example,dc=org', [
+	{ op: 'replace', attribute: 'mail', values: ['jdoe@example.org'] }
+]);
+await ldap.modifyDN('uid=jdoe,ou=people,dc=example,dc=org', 'uid=jane');
+await ldap.delete('uid=jane,ou=people,dc=example,dc=org');
 ```
 
 ### LDAP Filters
