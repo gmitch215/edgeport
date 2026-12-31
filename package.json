@@ -151,9 +151,9 @@
 		"bcrypt-pbkdf": "^1.0.2"
 	},
 	"devDependencies": {
-		"@cloudflare/vitest-plugin": "^1.12.1",
-		"@cloudflare/workers-types": "^5.20261216.1",
-		"@types/bun": "^1.4.5",
+		"@cloudflare/vitest-plugin": "^1.13.2",
+		"@cloudflare/workers-types": "^5.20261229.1",
+		"@types/bun": "^1.5.0",
 		"@vitest/coverage-istanbul": "^5.1.2",
 		"husky": "^9.1.7",
 		"prettier": "^3.10.3",
@@ -161,7 +161,7 @@
 		"typedoc": "^0.28.20",
 		"typescript": "^6.0.3",
 		"vitest": "^5.1.2",
-		"wrangler": "^4.175.0"
+		"wrangler": "^4.177.0"
 	},
 	"repository": {
 		"type": "git",
